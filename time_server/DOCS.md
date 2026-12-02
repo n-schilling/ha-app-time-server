@@ -4,7 +4,7 @@ Runs chrony 4.9 as a time server for your network: over NTP on port 123/udp, and
 
 ## Requirements
 
-- Home Assistant 2026.11 or later
+- Home Assistant 2026.12 or later
 - An MQTT broker known to the Supervisor, e.g. the Mosquitto broker app with the MQTT integration
 - Port 123/udp free on the host
 - Devices that take their time from it: give them the Home Assistant host as NTP server (e.g. by DHCP option 42), or redirect NTP from a network segment to it on your router. Devices that use HTTP get `http://<home-assistant-host>:<port>/` as their time source

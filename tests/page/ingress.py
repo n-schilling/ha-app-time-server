@@ -9,7 +9,7 @@ address 172.30.32.2, the only peer the page lets in, and serves on port 8080:
     /?safe=47,34                    the same on a phone with a notch: the safe-area insets
                                     top and bottom in px that Home Assistant passes on
     /api/hassio_ingress/<token>/... the app's page, passed on to APP with the
-                                    path prefix taken off and X-Ingress-Path set, like the Supervisor
+                                    path prefix taken off and X-Forwarded-Prefix set, like Home Assistant's ingress proxy
     /config/app/<slug>/config       where the settings button leads (outside the frame)
 
 The outer page plays Home Assistant's part (its app panel, ha-panel-app) for
@@ -107,7 +107,7 @@ class Handler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else None
         headers = {k: v for k in PASS_ON if (v := self.headers.get(k))}
-        headers["X-Ingress-Path"] = PREFIX
+        headers["X-Forwarded-Prefix"] = PREFIX
         request = urllib.request.Request(APP + path, data=body, method=self.command, headers=headers)
         try:
             with urllib.request.urlopen(request, timeout=20) as answer:

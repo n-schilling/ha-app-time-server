@@ -7,7 +7,7 @@
 
 A Home Assistant app that runs [chrony](https://chrony-project.org/) as a local time server for your network, over NTP and, for devices that set their clock from a web server, over HTTP. Its page in Home Assistant shows the current time to the millisecond, the sync status, the upstream sources and every client with the protocol it asks over, the time of its last request, a name and a note. Two problem sensors through MQTT discovery tell Home Assistant when the server loses its upstream source or no client asks any more.
 
-Requires Home Assistant 2026.11 or later.
+Requires Home Assistant 2026.12 or later.
 
 ## Screenshots
 
