@@ -6,6 +6,8 @@
 # connection: records its arguments and stays connected until stopped.
 # With SUB_FAIL=n the first n reads of retained messages fail as if the
 # broker were away. Like the real one it ends a read with 27 (timed out).
+# Shared: unchanged in every app with MQTT discovery from the shell, like
+# mqtt-device.sh.
 filter='' retained=0 args="$*"
 while (( $# )); do
     case "$1" in
