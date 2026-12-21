@@ -27,10 +27,10 @@ RUFF_VERSION=$(sed -n 's/^ruff==//p' requirements_test.txt)
 readonly RUFF_VERSION
 # As in CI: the coverage reached, rounded down; raised with it, never lowered
 readonly COVERAGE_MIN=99
-readonly PYTHON_IMAGE=python:3.14-slim
+readonly PYTHON_IMAGE=python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76
 readonly PLAYWRIGHT_VERSION=1.66.1
 readonly SHELLCHECK_IMAGE=koalaman/shellcheck:v0.12.0
-readonly MOSQUITTO_IMAGE=eclipse-mosquitto:2.1.4-alpine
+readonly MOSQUITTO_IMAGE=eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
 
 no_broker=false
 for arg in "$@"; do
