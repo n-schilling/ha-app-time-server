@@ -204,6 +204,21 @@ expect 'migration before the device message' \
 expect 'gone entity removed with its platform only' \
     "$(grep "^${DEVICE}	" "${PUBLISHED}" | head -1 | cut -f2 | jq -c .components.old)" '{"platform":"sensor"}'
 expect 'then left out' "$(dev | jq -c '.components | has("old")')" false
+
+echo '# Broker away while the old topics are read'
+# The read fails, the device message would go through: the hand-over waits
+# for the next round instead of being skipped
+printf '%s\t%s\n' \
+    homeassistant/sensor/chrony_ntp/stratum/config '{"unique_id":"chrony_ntp_stratum"}' \
+    homeassistant/binary_sensor/chrony_ntp/sync_problem/config '{"unique_id":"chrony_ntp_sync_problem"}' \
+    > "${RETAINED}"
+: > "${PUBLISHED}"; rm -f "${PUBLISHED}.scalls"
+SUB_FAIL=1 ROUNDS=2 TRACKING=/tests/fixtures/tracking.csv run_service "${KPI}" "${KPI_SCRIPT}"
+expect 'old topics migrated with the next round' "$(grep -c '{"migrate_discovery":true}' "${PUBLISHED}")" 2
+expect 'hand-over logged' "$(grep -c '2 entities of chrony_ntp moved to device discovery' "${WORK}/log")" 1
+expect 'device announced once, after the read' "$(grep -c "^${DEVICE}	" "${PUBLISHED}")" 1
+expect 'no raw errors from the read' "$(grep -c '^Error: ' "${WORK}/log")" 0
+rm -f "${PUBLISHED}.scalls"
 : > "${RETAINED}"
 
 echo '# Broker away'

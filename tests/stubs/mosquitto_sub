@@ -4,6 +4,8 @@
 # last payload per topic, empty = deleted), each followed by an empty line
 # like the payloads that end in a newline. Otherwise it is the availability
 # connection: records its arguments and stays connected until stopped.
+# With SUB_FAIL=n the first n reads of retained messages fail as if the
+# broker were away. Like the real one it ends a read with 27 (timed out).
 filter='' retained=0 args="$*"
 while (( $# )); do
     case "$1" in
@@ -13,11 +15,17 @@ while (( $# )); do
     shift
 done
 if (( retained )); then
+    if (( ${SUB_FAIL:-0} )); then
+        calls=$(( $(cat "${PUBLISHED}.scalls" 2> /dev/null || echo 0) + 1 ))
+        echo "${calls}" > "${PUBLISHED}.scalls"
+        (( calls <= SUB_FAIL )) && { echo 'Error: Bad file descriptor' >&2; exit 1; }
+    fi
     regex="^$(sed -e 's/[].[*^$()|?{}]/\\&/g' -e 's/+/[^\/]*/g' -e 's/#$/.*/' <<< "${filter}")\$"
     cat "${RETAINED:-/dev/null}" "${PUBLISHED}" 2>/dev/null \
         | awk -F '\t' '{ v[$1] = $2 } END { for (t in v) if (v[t] != "") print t "\t" v[t] }' \
         | awk -F '\t' -v re="${regex}" '$1 ~ re { print; print "" }'
-    exit 0
+    echo 'Timed out' >&2
+    exit 27
 fi
 printf '%s\n' "${args}" >> "${PUBLISHED}.sub"
 exec sleep 600

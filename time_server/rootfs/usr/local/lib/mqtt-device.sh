@@ -11,25 +11,30 @@ md_clear() { mosquitto_pub "${MQ[@]}" -r -q 1 -t "$1" -n; }
 
 # Retained messages on a topic filter as "topic<TAB>payload"; waits $2 s.
 # A payload may end in a newline (older versions published jq's output as it
-# was), so only lines with a topic and a tab count.
+# was), so only lines with a topic and a tab count. Fails when the broker could
+# not be asked: an empty answer then would be no answer.
 md_retained() {
-    { mosquitto_sub "${MQ[@]}" -t "$1" --retained-only -W "${2:-2}" -F '%t	%p' 2>/dev/null || true; } \
-        | awk -F '\t' 'NF >= 2 && $1 != ""'
+    local out rc=0
+    out=$(mosquitto_sub "${MQ[@]}" -t "$1" --retained-only -W "${2:-2}" -F '%t	%p' 2>/dev/null) || rc=$?
+    # 27: the wait ended, the usual end of a read of retained messages
+    (( rc == 0 || rc == 27 )) || return 1
+    awk -F '\t' 'NF >= 2 && $1 != ""' <<< "${out}"
 }
 
 # md_announce <device ID> <payload> [<filter of the single entity topics>]
 # The payload holds device, origin and components; each component has its
-# platform and unique ID. Fails when the broker does not take the device
-# message.
+# platform and unique ID. Fails when the broker cannot be read or does not
+# take the device message, so the caller tries again, hand-over included.
 md_announce() {
     local id=$1 payload=$2 legacy=${3:-} topic="${DISCOVERY_PREFIX}/device/$1/config"
     local -a singles=()
-    local t before gone
+    local t found before gone
 
     # 1. Entities announced one by one before: Home Assistant hands them over
     #    to the device discovery, with their entity IDs and history
     if [[ -n "${legacy}" ]]; then
-        mapfile -t singles < <(md_retained "${legacy}" | cut -f1)
+        found=$(md_retained "${legacy}") || return 1
+        [[ -n "${found}" ]] && mapfile -t singles < <(cut -f1 <<< "${found}")
         for t in "${singles[@]}"; do
             printf '{"migrate_discovery":true}' | md_pub "${t}"
         done
@@ -37,7 +42,8 @@ md_announce() {
 
     # 2. Components of the previous announcement that are gone: first announced
     #    with their platform only, which removes them, then left out
-    before=$(md_retained "${topic}" | cut -f2- | head -1)
+    found=$(md_retained "${topic}") || return 1
+    before=$(cut -f2- <<< "${found}" | head -1)
     [[ -n "${before}" ]] || before='{}'
     gone=$(jq -c --argjson new "${payload}" '
         (.components // .cmps // {})

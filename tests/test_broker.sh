@@ -37,8 +37,13 @@ kill_all() {
         fi
     done
 }
-# Waits up to $2 s for a command to succeed
-wait_for() { local i; for ((i = 0; i < $2 * 5; i++)); do eval "$1" && return 0; sleep 0.2; done; return 1; }
+# Waits up to $2 s for a command to succeed (by the clock: a try itself can
+# take seconds, as retained does while nothing is there)
+wait_for() {
+    local end=$((SECONDS + $2))
+    while ((SECONDS < end)); do eval "$1" && return 0; sleep 0.2; done
+    return 1
+}
 
 # Starts the publisher in the background with the stub chronyc
 start_service() {
@@ -63,6 +68,13 @@ start_service() {
     ' "${RUN}" >> "${WORK}/log" 2>&1 &
     SERVICE=$!
 }
+
+# The broker container is started just before this test: wait until it
+# accepts connections
+if ! wait_for 'mosquitto_pub -h broker -t chrony/chrony_ntp/ping -n 2> /dev/null' 30; then
+    echo 'FAIL  the broker does not accept connections'
+    exit 1
+fi
 
 echo '# Hand-over from single entity discovery'
 # As versions before 1.3.0 left them: jq output with its trailing newline

@@ -10,6 +10,10 @@ All notable changes to this app are documented here. The format follows [Keep a 
 - chrony 4.9 from Alpine's package instead of built in the image; its version now comes with the base image
 - Home Assistant pulls the app's image from the GitHub Container Registry (`ghcr.io/n-schilling/{arch}-time-server`) instead of building it on your machine: installing and updating are faster, and a backup of the app no longer contains the image, only its data. The release workflow builds the image for both architectures and pushes it before it tags the version. Restoring a backup pulls the image of the backed-up version, so it needs the registry
 
+### Fixed
+
+- When the MQTT broker could not be read at the start (still starting after a reboot) while the device message still went through, the hand-over of sensors from versions before 1.3.0 and the removal of sensors that are gone were skipped for good; the device is now announced only after a successful read, and the next round tries again
+
 ## [3.3.0] - 2026-12-02
 
 ### Changed
