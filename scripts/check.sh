@@ -23,10 +23,10 @@ readonly IMAGE=time-server:check
 readonly NET=time-server-check
 readonly BROKER=time-server-check-broker
 # Keep in step with ci.yaml
-readonly RUFF_VERSION=0.17.3
-readonly PLAYWRIGHT_VERSION=1.58.0
-readonly SHELLCHECK_IMAGE=koalaman/shellcheck:v0.11.0
-readonly MOSQUITTO_IMAGE=eclipse-mosquitto:2.1.2-alpine
+readonly RUFF_VERSION=0.17.8
+readonly PLAYWRIGHT_VERSION=1.66.1
+readonly SHELLCHECK_IMAGE=koalaman/shellcheck:v0.12.0
+readonly MOSQUITTO_IMAGE=eclipse-mosquitto:2.1.4-alpine
 
 no_broker=false
 for arg in "$@"; do

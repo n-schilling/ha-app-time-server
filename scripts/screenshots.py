@@ -39,7 +39,7 @@ checks, in light, dark and at phone width, in English and German:
 Then it takes the screenshots, unless --check is given.
 
     scripts/screenshots.py [--check] [--image time-server:check] [--build]
-    uv run --with playwright==1.58.0 python scripts/screenshots.py --build
+    uv run --with playwright==1.66.1 python scripts/screenshots.py --build
 
 --build builds the image first (with the version from config.yaml). Uses the
 installed Google Chrome, else Playwright's Chromium (`playwright install
@@ -50,6 +50,7 @@ the addresses are from the ranges reserved for documentation.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import re
 import subprocess
 import sys
@@ -351,6 +352,9 @@ def run(image: str, shots: bool) -> None:
             frame_checks(p, app, lang, wide, safe, where)
             if not wide:
                 app.locator("header .menu").click()
+                # The click reaches Home Assistant as a message, after the click returns
+                with contextlib.suppress(Error):
+                    p.wait_for_function("window.__menu > 0", timeout=5000)
                 check(p.evaluate("window.__menu") == 1, f"{where}: the menu button opens Home Assistant's sidebar")
                 if safe != (0, 0):
                     # Wider than narrow and back: kiosk mode off (Home Assistant's bar back), then on again

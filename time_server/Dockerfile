@@ -2,13 +2,14 @@
 # it unnoticed; Dependabot proposes updates of both. Without a build.yaml the
 # Supervisor passes no BUILD_FROM. Both stages name the same image.
 
-# chrony is built from its release: Alpine's stable branch is a version behind.
+# chrony is built from its release, so a new release need not wait for Alpine's
+# stable branch.
 # The tarball is pinned by its SHA-512, the same as in Alpine's own build
 # (aports main/chrony); Dependabot does not see it, so check new releases at
 # https://chrony-project.org/news.html by hand. Built like Alpine's package
 # without NTS: the same features as before (+CMDMON +REFCLOCK +RTC +PRIVDROP
 # +SCFILTER -NTS -SECHASH +IPV6)
-FROM ghcr.io/hassio-addons/base:21.1.1@sha256:862209aff748649e600fc995449849739edc9777e28ffd0b24cf37bc4f39e9fd AS chrony
+FROM ghcr.io/hassio-addons/base:22.0.0@sha256:126144576d12ebb4482d79095dd04065d506a51e35059237d01d6ce76991575b AS chrony
 ARG CHRONY_VERSION=4.9
 ARG CHRONY_SHA512=9eeee9738727e86562d75e4aee60916957e0626b767d9fea325918d3973e02b3f252c32fd1c4b4cf8461406acccbc8196d6f7d2e9d2d3ce205bc3245b83924b5
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -35,7 +36,7 @@ RUN \
     && make DESTDIR=/out install \
     && rm -rf /out/usr/share/man
 
-FROM ghcr.io/hassio-addons/base:21.1.1@sha256:862209aff748649e600fc995449849739edc9777e28ffd0b24cf37bc4f39e9fd
+FROM ghcr.io/hassio-addons/base:22.0.0@sha256:126144576d12ebb4482d79095dd04065d506a51e35059237d01d6ce76991575b
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 

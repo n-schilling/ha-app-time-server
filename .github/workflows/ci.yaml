@@ -43,7 +43,7 @@ jobs:
           python-version: "3.14"
       - name: Python
         run: |
-          pip install ruff==0.17.3
+          pip install ruff==0.17.8
           ruff check time_server/rootfs/usr/local/lib tests
 
   test:
@@ -104,7 +104,7 @@ jobs:
         run: |
           docker network create ci
           docker run -d --name broker --network ci \
-            -v "${PWD}/tests/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" eclipse-mosquitto:2.1.2-alpine
+            -v "${PWD}/tests/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" eclipse-mosquitto:2.1.4-alpine
       - name: Test
         run: >-
           docker run --rm --network ci --add-host supervisor:127.0.0.1 -v "${PWD}/tests:/tests:ro" --entrypoint bash

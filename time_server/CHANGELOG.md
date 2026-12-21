@@ -2,6 +2,12 @@
 
 All notable changes to this app are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the app uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.1] - 2026-12-21
+
+### Changed
+
+- Base image `hassio-addons/base` 22.0.0 on Alpine Linux 3.25 (was 21.0.12 on Alpine 3.24)
+
 ## [3.3.0] - 2026-12-02
 
 ### Changed
