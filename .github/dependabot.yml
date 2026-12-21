@@ -8,6 +8,15 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  # The test tools in requirements_test.txt
+  - package-ecosystem: pip
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    groups:
+      test:
+        patterns: ["*"]
   # The base image in time_server/Dockerfile
   - package-ecosystem: docker
     directory: /time_server

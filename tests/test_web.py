@@ -6,8 +6,10 @@ chronyc is the stub answering from tests/fixtures.
 import base64
 import hashlib
 import json
+import logging
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -17,6 +19,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
 from urllib.parse import parse_qs
 
 TESTS = Path(__file__).resolve().parent
@@ -908,7 +911,6 @@ class Page(Fixture):
             self.assertEqual(w.tab_of(parse_qs(query)), tab, query)
 
     def test_log_level_from_the_option(self) -> None:
-        import logging
         self.assertEqual([w.log_level(n) for n in ("debug", "info", "warning", "error", None)],
                          [logging.DEBUG, logging.INFO, logging.WARNING, logging.ERROR, logging.INFO])
 
@@ -1095,6 +1097,244 @@ class Server(Fixture):
     def test_store_written_as_json(self) -> None:
         self.state()
         self.assertEqual(sorted(json.loads(self.path.read_text())["clients"]), ["192.0.2.6", "192.0.2.7"])
+
+
+class Stop(Exception):
+    """Ends an endless loop after its first round."""
+
+
+def one_round(module, seconds: float):
+    """time.sleep that ends a loop at its first pause of these seconds, in
+    this thread; other pauses (subprocess waits for chronyc with short ones,
+    other threads) sleep as usual."""
+    sleep, me = module.time.sleep, threading.current_thread()
+
+    def pause(wait: float) -> None:
+        if wait != seconds or threading.current_thread() is not me:
+            sleep(wait)
+            return
+        raise Stop
+    return mock.patch.object(module.time, "sleep", pause)
+
+
+class Files(Fixture):
+    """Files the page reads or writes that are missing or cannot be written."""
+
+    def test_page_without_the_shared_stylesheet(self) -> None:
+        w.stylesheet.cache_clear()
+        self.addCleanup(w.stylesheet.cache_clear)
+        with mock.patch.object(w, "STYLESHEET", Path(self.tmp.name) / "ha.css"), \
+                self.assertLogs("chrony_web", "WARNING") as log:
+            page = w.render(self.state(), "en", None)
+        self.assertIn("Cannot read the stylesheet", log.output[0])
+        # The page's own rules still come, in their own block
+        self.assertEqual(re.findall(r"<style>(.*?)</style>", page, re.S)[0], "")
+        self.assertIn(".dot.on", page)
+
+    def test_shared_script_without_the_frame_script(self) -> None:
+        with mock.patch.object(w, "FRAME_SCRIPT_FILE", Path(self.tmp.name) / "ha-frame.js"), \
+                self.assertLogs("chrony_web", "WARNING") as log:
+            script = w.shared_script()
+        self.assertIn("ha-frame.js", log.output[0])
+        self.assertEqual(script, w.SHARED_SCRIPT_FILE.read_text(encoding="utf-8"))
+
+    def test_broken_store_that_cannot_be_moved_aside(self) -> None:
+        self.path.write_text("{")
+        self.path.with_name("clients.json.broken").mkdir()
+        with self.assertLogs("chrony_web", "WARNING") as log:
+            clients = w.Clients(self.path)
+        self.assertEqual(clients.data, {})
+        self.assertIn("Cannot keep", log.output[1])
+
+    def test_save_that_cannot_replace_the_store_leaves_no_temporary_file(self) -> None:
+        clients = w.Clients(self.path)
+        self.path.mkdir()
+        with self.assertLogs("chrony_web", "WARNING"):
+            clients.save(NOW)
+        self.assertEqual(sorted(p.name for p in self.path.parent.iterdir()), ["clients.json"])
+
+    def test_status_and_blocked_list_that_cannot_be_written(self) -> None:
+        gone = Path(self.tmp.name) / "gone"
+        state = w.State(w.Clients(self.path), names(), read=asking({"192.0.2.6": (8, 60, 30)}),
+                        clock=lambda: NOW, status=gone / "status.json", blocked=gone / "blocked.json",
+                        command=lambda *args: None)
+        with self.assertLogs("chrony_web", "WARNING") as log:
+            state.refresh()
+            state.refresh()
+        # Once per outage each
+        self.assertEqual(len(log.output), 2)
+        self.assertIn("status.json", log.output[0])
+        self.assertIn("blocked.json", log.output[1])
+        gone.mkdir()
+        with self.assertLogs("chrony_web", "INFO") as log:
+            state.refresh()
+            state._read = asking({"192.0.2.6": (8, 60, 30)}, run="b")
+            state.refresh()
+        self.assertEqual([r.levelname for r in log.records], ["INFO", "INFO"])
+        self.assertEqual(json.loads((gone / "status.json").read_text()), {"at": round(NOW),
+                                                                          "requests_missing": False})
+        self.assertEqual(json.loads((gone / "blocked.json").read_text()), [])
+
+    def test_served_networks_unreadable(self) -> None:
+        self.assertEqual(w.read_allowed(Path(self.tmp.name) / "allowed"), [])
+
+
+class Chronyd(Fixture):
+    """chronyd itself: which one runs, commands to it, names of addresses."""
+
+    def test_run_of_chronyd(self) -> None:
+        pidfile = Path(self.tmp.name) / "chronyd.pid"
+        with mock.patch.object(w, "PIDFILE", pidfile):
+            self.assertIsNone(w.chrony_run())
+            pidfile.write_text(f"{os.getpid()}\n")
+            run = w.chrony_run()
+        if not Path("/proc/self/stat").exists():
+            self.skipTest("no /proc")
+        boot, pid, start = run.split(":")
+        self.assertEqual(boot, Path("/proc/sys/kernel/random/boot_id").read_text().strip())
+        self.assertEqual(pid, str(os.getpid()))
+        self.assertTrue(start.isdigit())
+
+    def test_command_over_the_command_socket(self) -> None:
+        bin_dir = Path(self.tmp.name) / "bin"
+        bin_dir.mkdir()
+        called = Path(self.tmp.name) / "called"
+        stub = bin_dir / "chronyc"
+        stub.write_text(f'#!/bin/bash\necho "$*" > {called}\n[[ $2 == deny ]]\n')
+        stub.chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{bin_dir}:{os.environ['PATH']}"}):
+            w.control("deny", "192.0.2.6")
+            self.assertEqual(called.read_text(), "-n deny 192.0.2.6\n")
+            with self.assertRaises(subprocess.CalledProcessError):
+                w.control("allow", "192.0.2.6")
+
+    def test_number_of_an_empty_field(self) -> None:
+        self.assertEqual((w.number("0.5"), w.number("-"), w.number("")), (0.5, None, None))
+
+    def test_reverse_dns(self) -> None:
+        self.assertEqual(w.Names._lookup("not an address"), "")
+        self.assertIn(w.Names._lookup("127.0.0.1"), ("localhost", "localhost.localdomain", ""))
+
+    def test_blocked_given_again_when_chronyd_refused_them(self) -> None:
+        commands: list[tuple[str, ...]] = []
+        refuse = [True]
+
+        def command(*args: str) -> None:
+            if refuse[0] and args[0] == "deny":
+                raise subprocess.CalledProcessError(1, "chronyc")
+            commands.append(args)
+        clients = w.Clients(self.path)
+        clients.data["192.0.2.6"] = {"first_seen": NOW, "last_seen": NOW, "name": "", "blocked": True}
+        state = w.State(clients, names(), read=asking({"192.0.2.6": (8, 60, 30)}), clock=lambda: NOW,
+                        command=command)
+        with self.assertLogs("chrony_web", "WARNING") as log:
+            state.refresh()
+            state.refresh()
+        self.assertEqual(len(log.output), 1)
+        self.assertIn("Cannot block clients in chronyd", log.output[0])
+        refuse[0] = False
+        with self.assertLogs("chrony_web", "INFO") as log:
+            state.refresh()
+        self.assertIn("Blocked clients given to chronyd again", log.output[0])
+        self.assertEqual(commands, [("deny", "192.0.2.6")])
+        # Given: the same chronyd is not asked again
+        state.refresh()
+        self.assertEqual(len(commands), 1)
+
+    def test_blocked_at_most_block_max(self) -> None:
+        state = w.State(w.Clients(self.path), names(),
+                        read=asking({"192.0.2.6": (8, 60, 30), "192.0.2.7": (8, 60, 30)}),
+                        clock=lambda: NOW, command=lambda *args: None)
+        state.refresh()
+        with mock.patch.object(w, "BLOCK_MAX", 1):
+            self.assertEqual(state.change({"action": "block", "ip": "192.0.2.6"}), 204)
+            self.assertEqual(state.change({"action": "block", "ip": "192.0.2.7"}), 409)
+        self.assertNotIn("blocked", state.clients.data["192.0.2.7"])
+
+    def test_read_in_the_background_every_poll(self) -> None:
+        state = w.State(w.Clients(self.path), names(), clock=lambda: NOW)
+        with one_round(w, w.POLL), self.assertRaises(Stop):
+            state.run()
+        self.assertIsNotNone(state.chrony)
+
+    def test_unknown_time(self) -> None:
+        self.assertEqual((w.Format("en").when(None), w.Format("de").when(None)),
+                         (w.TEXT["en"]["unknown"], w.TEXT["de"]["unknown"]))
+
+
+class HttpRestart(Http):
+    """A new run of the HTTP time service starts its counters at zero."""
+
+    def test_client_missing_from_the_new_run_counted_on(self) -> None:
+        self.log({"192.0.2.20": (3, 0, NOW - 50, None), "192.0.2.21": (1, 0, NOW - 50, None)})
+        state = self.http_state()
+        self.log({"192.0.2.21": (1, 0, NOW + 5, None)}, run="h2")
+        state.refresh()
+        # More requests in the new run than in the old one: still counted on top
+        self.log({"192.0.2.20": (4, 0, NOW + 9, None), "192.0.2.21": (1, 0, NOW + 5, None)}, run="h2")
+        state.refresh()
+        self.assertEqual(w.Clients.requests(state.clients.data["192.0.2.20"]), 7)
+        self.assertEqual(w.Clients.requests(state.clients.data["192.0.2.21"]), 2)
+
+    def test_forgotten_client_counted_anew_in_a_new_run(self) -> None:
+        self.log({"192.0.2.20": (3, 0, NOW - 50, None)})
+        state = self.http_state()
+        state.change({"action": "forget", "ip": "192.0.2.20"})
+        self.log({}, run="h2")
+        state.refresh()
+        self.assertEqual(state.clients.forgotten_http, {})
+        self.log({"192.0.2.20": (1, 0, NOW + 9, None)}, run="h2")
+        state.refresh()
+        self.assertEqual(w.Clients.requests(state.clients.data["192.0.2.20"]), 1)
+
+    def test_clients_kept_while_chronyc_fails(self) -> None:
+        def fail() -> dict:
+            raise subprocess.CalledProcessError(1, "chronyc")
+        self.log({"192.0.2.20": (3, 0, NOW - 50, None)})
+        with self.assertLogs("chrony_web", "WARNING"):
+            state = self.http_state(read=fail)
+        self.assertEqual(sorted(state.clients.data), ["192.0.2.20"])
+        # Tidied like with chrony: forgotten after 30 days without a request
+        self.log({}, run="h2")
+        state._clock = lambda: NOW + 31 * DAY
+        state.refresh()
+        self.assertEqual(state.clients.data, {})
+
+
+class Main(Fixture):
+    """The service as s6 starts it: TERM saves the clients."""
+
+    def test_term_saves_the_clients(self) -> None:
+        up = threading.Event()
+
+        test = self
+
+        class Server(w.Server):
+            def serve_forever(self, poll_interval: float = 0.5) -> None:
+                test.addCleanup(self.server_close)
+                up.set()
+                super().serve_forever(poll_interval)
+
+        def terminate() -> None:
+            up.wait(5)
+            os.kill(os.getpid(), signal.SIGTERM)
+        tmp = Path(self.tmp.name)
+        started = []
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        with mock.patch.multiple(w, PORT=0, STORE=self.path, STATUS=tmp / "status.json",
+                                 HTTP_LOG=tmp / "http.json", BLOCKED=tmp / "blocked.json",
+                                 ALLOWED=tmp / "allowed", Server=Server), \
+                mock.patch.object(w.State, "run", lambda state: started.append(state)), \
+                mock.patch.object(w.logging, "basicConfig") as config, \
+                mock.patch.dict(os.environ, {"HOSTNAME": "a1b2c3d4-time-server", "APP_VERSION": "9.9.9"}), \
+                self.assertLogs("chrony_web", "INFO") as log:
+            threading.Thread(target=terminate, daemon=True).start()
+            with self.assertRaises(SystemExit):
+                w.main()
+        self.assertEqual(len(started), 1)
+        self.assertEqual(config.call_args.kwargs["level"], logging.INFO)
+        self.assertIn("Web page on port 0 (ingress)", log.output[0])
+        self.assertEqual(json.loads(self.path.read_text())["clients"], {})
 
 
 if __name__ == "__main__":

@@ -1,6 +1,5 @@
 # Multi-arch image, pinned by version and digest, so a moved tag cannot change
-# it unnoticed; Dependabot proposes updates of both. Without a build.yaml the
-# Supervisor passes no BUILD_FROM.
+# it unnoticed; Dependabot proposes updates of both.
 
 FROM ghcr.io/hassio-addons/base:22.0.0@sha256:126144576d12ebb4482d79095dd04065d506a51e35059237d01d6ce76991575b
 
@@ -24,8 +23,8 @@ COPY rootfs /
 COPY icon.png /usr/local/share/ha-app/icon.png
 
 ARG BUILD_ARCH BUILD_DATE BUILD_DESCRIPTION BUILD_NAME BUILD_REF BUILD_REPOSITORY BUILD_VERSION
-# The version from config.yaml, which the Supervisor (and CI) pass at build
-# time: shown at the bottom of the web page and as origin of the MQTT discovery
+# The version from config.yaml, which the release workflow (and CI) pass at
+# build time: shown at the bottom of the web page and as origin of the MQTT discovery
 ENV APP_VERSION=${BUILD_VERSION}
 # s6-overlay: warnings and errors only, no per-service start/stop info lines
 ENV S6_VERBOSITY=1

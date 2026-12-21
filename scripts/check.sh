@@ -1,10 +1,10 @@
 #!/bin/bash
 # Runs locally what the CI workflow runs, so a push only confirms what already
-# passed here: the changelog check, shellcheck, ruff, the image build, the
-# tests of the configuration and the publisher, the tests of the web page, the
-# Page check (the page in a headless browser, as Home Assistant's ingress shows
-# it) and the tests against a real Mosquitto broker. Keep the steps in step
-# with .github/workflows/ci.yaml.
+# passed here: the changelog check, shellcheck, ruff, the coverage of the Python
+# code, the image build, the tests of the configuration and the publisher, the
+# tests of the web page, the Page check (the page in a headless browser, as Home
+# Assistant's ingress shows it) and the tests against a real Mosquitto broker.
+# Keep the steps in step with .github/workflows/ci.yaml.
 #
 # Usage: scripts/check.sh [--no-broker]
 #
@@ -24,6 +24,9 @@ readonly NET=time-server-check
 readonly BROKER=time-server-check-broker
 # Keep in step with ci.yaml
 readonly RUFF_VERSION=0.17.8
+# As in CI: the coverage reached, rounded down; raised with it, never lowered
+readonly COVERAGE_MIN=99
+readonly PYTHON_IMAGE=python:3.14-slim
 readonly PLAYWRIGHT_VERSION=1.66.1
 readonly SHELLCHECK_IMAGE=koalaman/shellcheck:v0.12.0
 readonly MOSQUITTO_IMAGE=eclipse-mosquitto:2.1.4-alpine
@@ -82,6 +85,15 @@ ruff_run() {
         uvx "ruff==$RUFF_VERSION" check time_server/rootfs/usr/local/lib tests
     fi
 }
+# Like CI on Linux (the page reads /proc), in a Python container with requirements_test.txt
+coverage_run() {
+    docker run --rm -v "$PWD":/src:ro -w /src -e COVERAGE_FILE=/tmp/.coverage -e PIP_ROOT_USER_ACTION=ignore \
+        -e PIP_DISABLE_PIP_VERSION_CHECK=1 "$PYTHON_IMAGE" bash -c '
+            pip install -q -r requirements_test.txt \
+            && coverage run -m unittest discover -s tests -p "test_*.py" 2> /tmp/log \
+            || { cat /tmp/log; exit 1; }
+            coverage report --skip-covered --fail-under="$1"' _ "$COVERAGE_MIN"
+}
 in_image() { # in_image <docker run options...> -- <entrypoint> <arguments...>
     local -a options=()
     while [[ $1 != -- ]]; do
@@ -109,6 +121,7 @@ run "Changelog has the version $version" bash -c \
     '.github/scripts/changelog-section.sh time_server/CHANGELOG.md "$1" > /dev/null' _ "$version"
 run "Shell scripts" shellcheck_run
 run "Python" ruff_run
+run "Coverage" coverage_run
 run "Build" docker build -q --build-arg "BUILD_VERSION=$version" -t "$IMAGE" time_server
 if [[ " ${failed[*]-} " == *" Build "* ]]; then
     echo "FAILED: ${failed[*]}"

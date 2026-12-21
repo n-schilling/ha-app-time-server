@@ -7,11 +7,16 @@ import email.utils
 import http.client
 import ipaddress
 import json
+import logging
+import os
+import signal
+import socket
 import sys
 import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
 TESTS = Path(__file__).resolve().parent
 sys.path[:0] = ["/usr/local/lib", str(TESTS.parent / "time_server/rootfs/usr/local/lib")]
@@ -240,6 +245,173 @@ class Server(unittest.TestCase):
 
     def test_idle_connections_time_out(self) -> None:
         self.assertEqual(h.handler(clock(), h.Log()).timeout, 5)
+
+
+class Stop(Exception):
+    """Ends an endless loop after its first round."""
+
+
+def one_round(module, seconds: float):
+    """time.sleep that ends a loop at its first pause of these seconds, in
+    this thread; other pauses (subprocess waits for chronyc with short ones,
+    other threads) sleep as usual."""
+    sleep, me = module.time.sleep, threading.current_thread()
+
+    def pause(wait: float) -> None:
+        if wait != seconds or threading.current_thread() is not me:
+            sleep(wait)
+            return
+        raise Stop
+    return mock.patch.object(module.time, "sleep", pause)
+
+
+class Chrony(unittest.TestCase):
+    def test_tracking_from_chronyc(self) -> None:
+        with mock.patch.dict(os.environ, {"PATH": f"{TESTS / 'stubs'}:{os.environ['PATH']}",
+                                          "TRACKING": str(TESTS / "fixtures/tracking.csv")}):
+            tracking = h.read_tracking()
+        self.assertEqual((tracking["refid"], tracking["stratum"], tracking["leap"]), ("C035676C", 2, "Normal"))
+        self.assertIsInstance(tracking["correction"], float)
+
+    def test_time_again_once_chronyc_answers(self) -> None:
+        answers = [OSError("no chronyc"), dict(SYNCED), OSError("no chronyc again")]
+
+        def read() -> dict:
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        c = h.Clock(read=read, clock=lambda: NOW, monotonic=Ticks())
+        with self.assertLogs("time_http", "INFO") as logs:
+            c.refresh()
+            self.assertIsNone(c.now())
+            c.refresh()
+            self.assertEqual(c.now()[0], NOW + 0.5)
+            # A new outage is told again
+            c.refresh()
+        self.assertEqual([r.levelname for r in logs.records], ["WARNING", "INFO", "WARNING"])
+
+    def test_reads_chrony_and_the_blocked_list_every_poll(self) -> None:
+        c = clock(None)
+        c._read = lambda: dict(SYNCED)
+        blocked = mock.Mock()
+        with one_round(h, h.POLL), self.assertRaises(Stop):
+            c.run(blocked)
+        blocked.refresh.assert_called_once_with()
+        self.assertIsNotNone(c.now())
+
+
+class ClientLog(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+
+    def test_written_whole(self) -> None:
+        path = self.dir / "clients.json"
+        h.write_json(path, {"run": "r", "clients": {}})
+        self.assertEqual(json.loads(path.read_text()), {"run": "r", "clients": {}})
+        self.assertEqual([p.name for p in self.dir.iterdir()], ["clients.json"])
+
+    def test_unwritable_is_a_warning(self) -> None:
+        with self.assertLogs("time_http", "WARNING") as logs:
+            h.write_json(self.dir / "gone" / "clients.json", {})
+        self.assertIn("Cannot write", logs.output[0])
+
+    def test_writer_writes_only_what_changed(self) -> None:
+        path = self.dir / "clients.json"
+        log = h.Log(clock=lambda: NOW, monotonic=Ticks())
+
+        def write_once() -> None:
+            with one_round(h, h.WRITE_EVERY), self.assertRaises(Stop):
+                h.writer(log, "run", path)
+        # A new run is written at once, so the page sees its counters start at zero
+        write_once()
+        self.assertEqual(json.loads(path.read_text()), {"run": "run", "requests": 0, "dropped": 0, "clients": {}})
+        path.unlink()
+        write_once()
+        self.assertFalse(path.exists())
+        log.take("192.0.2.1")
+        write_once()
+        self.assertEqual(json.loads(path.read_text())["clients"]["192.0.2.1"]["requests"], 1)
+        self.assertFalse(log.changed)
+
+    def test_run_of_the_service(self) -> None:
+        run = h.service_run()
+        if not Path("/proc/self/stat").exists():
+            self.assertIsNone(run)
+            return
+        boot, pid, start = run.split(":")
+        self.assertEqual(boot, Path("/proc/sys/kernel/random/boot_id").read_text().strip())
+        self.assertEqual(pid, str(os.getpid()))
+        self.assertTrue(start.isdigit())
+
+    def test_blocked_list_knows_addresses_only(self) -> None:
+        blocked = h.Blocked(self.dir / "blocked.json")
+        (self.dir / "blocked.json").write_text('["192.0.2.1"]')
+        blocked.refresh()
+        self.assertNotIn("not an address", blocked)
+
+    def test_log_level_from_the_option(self) -> None:
+        self.assertEqual([h.log_level(n) for n in ("debug", "info", "warning", "error", None)],
+                         [logging.DEBUG, logging.INFO, logging.WARNING, logging.ERROR, logging.INFO])
+
+
+class Answers(Server):
+    def test_rate_limit_answers_429(self) -> None:
+        with mock.patch.object(h, "LOCALHOST", ()):
+            port, log = self.serve(clock())
+            codes = [self.ask(port).status for _ in range(h.BURST + 1)]
+        self.assertEqual(codes, [200] * h.BURST + [429])
+        self.assertEqual(log.clients["127.0.0.1"]["dropped"], 1)
+
+    def test_malformed_request_short_answer_without_date(self) -> None:
+        port, _ = self.serve(clock())
+        headers = b"".join(b"X-%d: 1\r\n" % n for n in range(101))
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as conn:
+            conn.sendall(b"GET / HTTP/1.1\r\n" + headers + b"\r\n")
+            answer = conn.makefile("rb").read()
+        self.assertRegex(answer, rb"^HTTP/1\.[01] 431 ")
+        self.assertNotIn(b"\r\nDate:", answer)
+        self.assertTrue(answer.endswith(b"\r\n\r\nbad request\n"), answer)
+
+
+class Main(unittest.TestCase):
+    """The service as s6 starts it: TERM writes the client log."""
+
+    def test_term_writes_the_client_log(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        clients, allowed = Path(tmp.name) / "clients.json", Path(tmp.name) / "allowed"
+        allowed.write_text("127.0.0.0/8\n")
+        up = threading.Event()
+        test = self
+
+        class Server(h.Server):
+            def serve_forever(self, poll_interval: float = 0.5) -> None:
+                test.addCleanup(self.server_close)
+                up.set()
+                super().serve_forever(poll_interval)
+
+        def terminate() -> None:
+            up.wait(5)
+            os.kill(os.getpid(), signal.SIGTERM)
+        started = []
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        with mock.patch.multiple(h, PORT=0, CLIENTS=clients, ALLOWED=allowed, Server=Server,
+                                 writer=lambda *args: started.append("writer")), \
+                mock.patch.object(h.Clock, "run", lambda *args: started.append("clock")), \
+                mock.patch.object(h.logging, "basicConfig") as config, \
+                mock.patch.dict(os.environ, {"LOG_LEVEL": "debug"}), \
+                self.assertLogs("time_http", "INFO") as logs:
+            threading.Thread(target=terminate, daemon=True).start()
+            with self.assertRaises(SystemExit):
+                h.main()
+        self.assertEqual(sorted(started), ["clock", "writer"])
+        self.assertEqual(config.call_args.kwargs["level"], logging.DEBUG)
+        self.assertIn("Time over HTTP on port 0", logs.output[0])
+        written = json.loads(clients.read_text())
+        self.assertEqual((written["requests"], written["clients"]), (0, {}))
 
 
 if __name__ == "__main__":

@@ -1560,7 +1560,7 @@ def main() -> None:
                         format="[%(asctime)s] %(levelname)s: %(message)s", datefmt="%H:%M:%S", stream=sys.stdout)
     # The app's slug, e.g. a1b2c3d4_time_server; the Supervisor names the container's host after it
     slug = os.environ.get("HOSTNAME", "").replace("-", "_") or None
-    # The version from config.yaml, passed by the Supervisor when it builds the image
+    # The version from config.yaml, passed by the release workflow when it builds the image
     version = os.environ.get("APP_VERSION") or None
     state = State(Clients(STORE), status=STATUS, http_log=HTTP_LOG, blocked=BLOCKED, allowed=ALLOWED)
     threading.Thread(target=state.run, daemon=True).start()

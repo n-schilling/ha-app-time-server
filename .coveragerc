@@ -1,0 +1,6 @@
+# Coverage of the app's Python code (scripts/check.sh and CI, outside the image)
+[run]
+source = time_server/rootfs/usr/local/lib
+
+[report]
+show_missing = true
