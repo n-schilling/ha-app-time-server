@@ -2,9 +2,10 @@
 # Stub for mosquitto_pub -r -t <topic> -s|-n: records "topic<TAB>payload" in
 # ${PUBLISHED}. Like the real one it refuses an empty message on stdin. With
 # PUB_FAIL=n the first n state messages (not under the discovery prefix
-# ${DISCOVERY_PREFIX:-homeassistant}) fail as if the broker were away, with
-# DISC_FAIL=n the first n device discovery messages. Shared: unchanged in
-# every app with MQTT discovery from the shell, like mqtt-device.sh.
+# ${DISCOVERY_PREFIX:-homeassistant}, not removals or probes with -n) fail as
+# if the broker were away, with DISC_FAIL=n the first n device discovery
+# messages. Shared: unchanged in every app with MQTT discovery from the
+# shell, like mqtt-device.sh.
 topic='' null=0 prefix=${DISCOVERY_PREFIX:-homeassistant}
 while (( $# )); do
     [[ "$1" == -t ]] && topic=$2
@@ -19,7 +20,7 @@ fail() { # fail <counter file> <limit>: the first <limit> calls fail
 }
 if [[ "${topic}" == "${prefix}"/device/* ]]; then
     (( ${DISC_FAIL:-0} )) && fail dcalls "${DISC_FAIL}"
-elif [[ "${topic}" != "${prefix}"/* ]]; then
+elif [[ "${topic}" != "${prefix}"/* ]] && (( ! null )); then
     (( ${PUB_FAIL:-0} )) && fail calls "${PUB_FAIL}"
 fi
 if (( null )); then

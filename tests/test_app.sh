@@ -222,19 +222,19 @@ rm -f "${PUBLISHED}.scalls"
 : > "${RETAINED}"
 
 echo '# Broker away'
-# Only the states fail; discovery goes through
+# Only the states fail; discovery and removals (the cleared old states) go through
 : > "${PUBLISHED}"; rm -f "${PUBLISHED}.calls"
 PUB_FAIL=999 ROUNDS=3 TRACKING=/tests/fixtures/tracking.csv run_service "${KPI}" "${KPI_SCRIPT}"
-expect 'no state published' "$(grep -c '^chrony/' "${PUBLISHED}")" 0
+expect 'no state published' "$(awk -F '\t' '$1 ~ /^chrony\// && $2 != ""' "${PUBLISHED}" | wc -l | tr -d ' ')" 0
 expect 'one warning for the whole outage, with the reason' \
     "$(grep -c 'MQTT broker not reachable (Error: Connection refused), retrying every interval' "${WORK}/log")" 1
 expect 'no raw errors from the rounds' "$(grep -c '^Error: ' "${WORK}/log")" 0
-expect 'a round stops at its first failed message (11 cleared old states + 3 rounds + offline on stop)' \
-    "$(cat "${PUBLISHED}.calls")" 15
+expect 'a round stops at its first failed message (3 rounds + offline on stop)' \
+    "$(cat "${PUBLISHED}.calls")" 4
 echo '# Broker back'
 : > "${PUBLISHED}"; rm -f "${PUBLISHED}.calls"
-# The 11 old states cleared at the start, then the first round fail
-PUB_FAIL=12 ROUNDS=2 TRACKING=/tests/fixtures/tracking.csv run_service "${KPI}" "${KPI_SCRIPT}"
+# The first round fails
+PUB_FAIL=1 ROUNDS=2 TRACKING=/tests/fixtures/tracking.csv run_service "${KPI}" "${KPI_SCRIPT}"
 expect 'warning while away' "$(grep -c 'MQTT broker not reachable' "${WORK}/log")" 1
 expect 'back in the log' "$(grep -c 'MQTT broker answers again' "${WORK}/log")" 1
 expect 'states published again' "$(last sync_problem)" OFF
