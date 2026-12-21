@@ -182,7 +182,7 @@ The entity IDs follow the device name; adjust them if you renamed the device.
 - One NTP server per Home Assistant host: port 123 can only be served once.
 - Time over HTTP listens on IPv4 only.
 - `set_system_clock` changes the clock of the whole host. Turn it off if something else, e.g. Home Assistant OS's own time sync, should stay in charge.
-- The upstream servers are plain NTP, without NTS: the app builds chrony without it.
+- The upstream servers are plain NTP, without NTS: Alpine's chrony package, which the app uses, comes without it.
 - Client statistics (requests, drops, interval) come from chrony's client log, which resets when the app restarts; across restarts the web page keeps the request totals of the server and of each client, and the times a client was first and last seen. Requests that arrive in the last minutes before a crash of the app can be missing from the totals.
 - Client names come from reverse DNS, i.e. from what your router knows about the address; clients without an entry show their address until you give them a name on the page.
 - The page knows clients by their address. A device with a new address is a new client; give your devices fixed addresses on the router to keep names and notes with them.

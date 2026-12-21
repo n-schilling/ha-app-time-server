@@ -8,6 +8,7 @@ All notable changes to this app are documented here. The format follows [Keep a 
 
 - Base image `hassio-addons/base` 22.0.0 on Alpine Linux 3.25 (was 21.0.12 on Alpine 3.24)
 - chrony 4.9 from Alpine's package instead of built in the image; its version now comes with the base image
+- Home Assistant pulls the app's image from the GitHub Container Registry (`ghcr.io/n-schilling/{arch}-time-server`) instead of building it on your machine: installing and updating are faster, and a backup of the app no longer contains the image, only its data. The release workflow builds the image for both architectures and pushes it before it tags the version. Restoring a backup pulls the image of the backed-up version, so it needs the registry
 
 ## [3.3.0] - 2026-12-02
 

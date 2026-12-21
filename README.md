@@ -64,7 +64,7 @@ The [documentation](time_server/DOCS.md) covers the options, the page, the senso
    https://github.com/n-schilling/ha-app-time-server
    ```
 
-2. Install **Time Server**, review the options and start it.
+2. Install **Time Server**, review the options and start it. The Supervisor pulls the image from the GitHub Container Registry.
 
 ## Development
 

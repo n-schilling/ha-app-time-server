@@ -1,6 +1,7 @@
 name: Time Server
 version: "3.3.1"
 slug: time_server
+image: ghcr.io/n-schilling/{arch}-time-server
 description: Local time server for NTP and HTTP (chrony), with a web page of its state and clients and problem sensors via MQTT discovery
 url: https://github.com/n-schilling/ha-app-time-server
 startup: system
