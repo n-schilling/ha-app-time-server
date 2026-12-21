@@ -22,8 +22,9 @@ cd "$(dirname "$0")/.." || exit 2
 readonly IMAGE=time-server:check
 readonly NET=time-server-check
 readonly BROKER=time-server-check-broker
-# Keep in step with ci.yaml
-readonly RUFF_VERSION=0.17.8
+# ruff in the version of requirements_test.txt, which Dependabot keeps current
+RUFF_VERSION=$(sed -n 's/^ruff==//p' requirements_test.txt)
+readonly RUFF_VERSION
 # As in CI: the coverage reached, rounded down; raised with it, never lowered
 readonly COVERAGE_MIN=99
 readonly PYTHON_IMAGE=python:3.14-slim
@@ -119,6 +120,7 @@ broker_tests() {
 
 run "Changelog has the version $version" bash -c \
     '.github/scripts/changelog-section.sh time_server/CHANGELOG.md "$1" > /dev/null' _ "$version"
+run "Links of the README and the documents" python3 .github/scripts/check-links.py
 run "Shell scripts" shellcheck_run
 run "Python" ruff_run
 run "Coverage" coverage_run
