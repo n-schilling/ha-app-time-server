@@ -1,6 +1,6 @@
 # Time Server
 
-Runs chrony 4.9 as a time server for your network: over NTP on port 123/udp, and over HTTP for devices that set their clock from a web server. Devices take their time from Home Assistant instead of the internet. A page in Home Assistant shows the current time, the server's state and every client with the protocol it asks over; two problem sensors, announced through MQTT discovery, tell Home Assistant when something is wrong.
+Runs chrony, as Alpine Linux packages it, as a time server for your network: over NTP on port 123/udp, and over HTTP for devices that set their clock from a web server. Devices take their time from Home Assistant instead of the internet. A page in Home Assistant shows the current time, the server's state and every client with the protocol it asks over; two problem sensors, announced through MQTT discovery, tell Home Assistant when something is wrong.
 
 ## Requirements
 

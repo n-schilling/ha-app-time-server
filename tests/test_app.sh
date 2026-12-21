@@ -64,7 +64,9 @@ expect 'folders of the page belong to chronyd' \
     "$(stat -c '%U %a' /data/web /run/chrony-web | tr '\n' '|')" 'chrony 700|chrony 755|'
 expect 'folder of the publisher belongs to its own user' "$(stat -c '%U %a' /run/chrony-mqtt)" 'chronymqtt 700'
 expect 'folder of the HTTP time service belongs to its own user' "$(stat -c '%U %a' /run/time-http)" 'timehttp 755'
-expect 'chronyd is version 4.9' "$(chronyd -v | grep -o 'version [0-9.]*')" 'version 4.9'
+expect 'chrony from the Alpine package' "$(apk info -e chrony)" 'chrony'
+expect 'chronyd with command socket, drop of root and system call filter' \
+    "$(chronyd -v | grep -oE '\+(CMDMON|PRIVDROP|SCFILTER)' | tr '\n' ' ')" '+CMDMON +PRIVDROP +SCFILTER '
 expect 'chronyd accepts the pool configuration' "$(chronyd -p -f "${CONF}" > /dev/null 2>&1; echo $?)" 0
 
 init_config '{"mode":"server","ntp_pool":"","ntp_server":["a.example","b.example","c.example"]}'

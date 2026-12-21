@@ -7,6 +7,7 @@ All notable changes to this app are documented here. The format follows [Keep a 
 ### Changed
 
 - Base image `hassio-addons/base` 22.0.0 on Alpine Linux 3.25 (was 21.0.12 on Alpine 3.24)
+- chrony 4.9 from Alpine's package instead of built in the image; its version now comes with the base image
 
 ## [3.3.0] - 2026-12-02
 
