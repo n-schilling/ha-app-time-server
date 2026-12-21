@@ -17,9 +17,9 @@ fallback, it sends 503 and no Date header (RFC 9110: no clock, no Date).
 Only the networks chrony serves may ask (ALLOWED, written by init-chrony from
 the option allowed_networks), and no address blocked on the web page
 (BLOCKED, read every POLL seconds), each address at most once a second on average
-in bursts of BURST, like chrony's rate limit; more is refused with 429 and
-counted as dropped. What each client asked is written to CLIENTS for the web
-page, which keeps it across restarts.
+in bursts of BURST (chrony's burst for NTP, where chrony averages one every
+2 s); more is refused with 429 and counted as dropped. What each client asked
+is written to CLIENTS for the web page, which keeps it across restarts.
 """
 
 from __future__ import annotations
@@ -52,7 +52,7 @@ WRITE_EVERY = 5          # seconds between two writes of the client log at most
 MAX_CLIENTS = 1000       # addresses kept at most; the least recent go first
 MAX_CONNECTIONS = 32     # connections served at a time; more are closed at once
 RATE = 1.0               # requests per second and address on average ...
-BURST = 16               # ... in bursts of up to this many (chrony: ratelimit interval 1 burst 16)
+BURST = 16               # ... in bursts of up to this many (chrony's burst; chrony averages one per 2 s)
 MIN_GAP = 2.0            # requests closer than this belong to one burst, not to the interval
 LOCALHOST = ("127.0.0.1", "::1")
 LOCAL_CLOCK = "7F7F0101"  # chrony's own clock (serve_when_offline)
