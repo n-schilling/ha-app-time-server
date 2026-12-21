@@ -3,7 +3,11 @@
 # Device based MQTT discovery: one retained message per device announces all
 # its entities (components). Takes over entities that versions before
 # announced one by one, and removes components that are gone.
-# Needs MQ (mosquitto options) and DISCOVERY_PREFIX.
+# Needs DISCOVERY_PREFIX and the array MQ with the mosquitto options; MQ may be
+# empty when the clients read the broker from their configuration files
+# (XDG_CONFIG_HOME).
+# Shared: unchanged in every app with MQTT discovery from the shell; a change
+# is made in the template repository first and then copied into every app.
 # ==============================================================================
 
 md_pub()   { mosquitto_pub "${MQ[@]}" -r -q 1 -t "$1" -s; }
