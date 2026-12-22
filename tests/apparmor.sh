@@ -47,6 +47,12 @@ denials() { # denials <profile> <since, seconds since the epoch>
     sudo journalctl -k -o cat --since "@$2" --no-pager \
         | grep 'apparmor="DENIED"' | grep -E "profile=\"$1[\"/]" || true
 }
+# Denials the app causes without needing the right, each with its reason:
+# - fsetid for install: the setup's `install -d -o <user> -g <group> -m <mode>`
+#   changes the mode of a folder whose group root is not in; the kernel then
+#   asks for fsetid only to decide whether to keep a setgid bit, which none of
+#   these modes has. The check of the folders below shows the result is right.
+expected() { grep -v -E 'comm="install" capability=4 +capname="fsetid"' || true; }
 
 # The options of the app; set_system_clock off. The only server is
 # unreachable, so the test needs no internet: chrony serves its local clock
@@ -193,16 +199,27 @@ while read -r pid _ args; do
 done <<< "${top}"
 ok "all $(wc -l <<< "${top}") processes of the container checked for ${PROFILE} (enforce)"
 
+# The folders the setup makes with install, as init-chrony wants them
+folders=$(docker exec "${APP}" stat -c '%n %U:%G %a' /data/chrony /data/web /run/chrony-web \
+    /run/chrony-mqtt /run/time-http)
+want_folders='/data/chrony chrony:chrony 750
+/data/web chrony:chrony 700
+/run/chrony-web chrony:chrony 755
+/run/chrony-mqtt chronymqtt:chronymqtt 700
+/run/time-http timehttp:timehttp 755'
+[[ "${folders}" == "${want_folders}" ]] && ok "the setup's folders have their users and modes" \
+    || fail "the setup's folders: ${folders}"
+
 # A regular stop, as the Supervisor does it: s6 stops the services
 docker stop -t 30 "${APP}" > /dev/null
 sleep 2
-found=$(denials "${PROFILE}" "${since}")
+found=$(denials "${PROFILE}" "${since}" | expected)
 if [[ -n "${found}" ]]; then
     fail "the kernel denied ${PROFILE}:"
     echo "${found}"
     app_log
 else
-    ok "no denial for ${PROFILE} from the start to the stop"
+    ok "no denial for ${PROFILE} from the start to the stop, but the expected ones"
 fi
 ((failed)) && app_log
 docker rm -f "${APP}" > /dev/null
