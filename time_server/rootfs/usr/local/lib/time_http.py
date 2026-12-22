@@ -25,19 +25,19 @@ is written to CLIENTS for the web page, which keeps it across restarts.
 from __future__ import annotations
 
 import contextlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
 import logging
 import math
 import os
+from pathlib import Path
 import signal
 import socketserver
 import subprocess
 import sys
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 
 LOGGER = logging.getLogger("time_http")
 
@@ -46,14 +46,14 @@ RUN_DIR = Path("/run/time-http")
 ALLOWED = RUN_DIR / "allowed"
 BLOCKED = Path("/run/chrony-web/blocked.json")  # written by the web page
 CLIENTS = RUN_DIR / "clients.json"
-POLL = 2                 # seconds between two reads of chronyc tracking
-STALE = 10 * POLL        # an older read of chrony is no reading: 503
-WRITE_EVERY = 5          # seconds between two writes of the client log at most
-MAX_CLIENTS = 1000       # addresses kept at most; the least recent go first
-MAX_CONNECTIONS = 32     # connections served at a time; more are closed at once
-RATE = 1.0               # requests per second and address on average ...
-BURST = 16               # ... in bursts of up to this many (chrony's burst; chrony averages one per 2 s)
-MIN_GAP = 2.0            # requests closer than this belong to one burst, not to the interval
+POLL = 2  # seconds between two reads of chronyc tracking
+STALE = 10 * POLL  # an older read of chrony is no reading: 503
+WRITE_EVERY = 5  # seconds between two writes of the client log at most
+MAX_CLIENTS = 1000  # addresses kept at most; the least recent go first
+MAX_CONNECTIONS = 32  # connections served at a time; more are closed at once
+RATE = 1.0  # requests per second and address on average ...
+BURST = 16  # ... in bursts of up to this many (chrony's burst; chrony averages one per 2 s)
+MIN_GAP = 2.0  # requests closer than this belong to one burst, not to the interval
 LOCALHOST = ("127.0.0.1", "::1")
 LOCAL_CLOCK = "7F7F0101"  # chrony's own clock (serve_when_offline)
 PATHS = ("/", "/time")
@@ -63,11 +63,22 @@ PATHS = ("/", "/time")
 def read_tracking() -> dict:
     """chronyc tracking over its UDP port, which answers monitoring commands to
     localhost without the command socket."""
-    out = subprocess.run(["chronyc", "-h", "127.0.0.1", "-n", "-c", "tracking"], capture_output=True,
-                         text=True, timeout=5, check=True)
+    out = subprocess.run(
+        ["chronyc", "-h", "127.0.0.1", "-n", "-c", "tracking"],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        check=True,
+    )
     t = out.stdout.strip().split(",")
-    return {"refid": t[0], "stratum": int(t[2]), "correction": float(t[4]), "root_delay": float(t[10]),
-            "root_dispersion": float(t[11]), "leap": t[13]}
+    return {
+        "refid": t[0],
+        "stratum": int(t[2]),
+        "correction": float(t[4]),
+        "root_delay": float(t[10]),
+        "root_dispersion": float(t[11]),
+        "leap": t[13],
+    }
 
 
 def serving(tracking: dict) -> bool:
@@ -167,7 +178,9 @@ class Blocked:
         except (OSError, ValueError, TypeError) as err:
             if not self._failing:
                 self._failing = True
-                LOGGER.warning("Cannot read %s (%s); keeping the blocked addresses known", self._path, err)
+                LOGGER.warning(
+                    "Cannot read %s (%s); keeping the blocked addresses known", self._path, err
+                )
             return
         self._failing = False
         self.addresses = addresses
@@ -231,8 +244,12 @@ class Log:
     def snapshot(self, run: str | None) -> dict:
         with self._lock:
             self.changed = False
-            return {"run": run, "requests": self.requests, "dropped": self.dropped,
-                    "clients": {ip: dict(e) for ip, e in self.clients.items()}}
+            return {
+                "run": run,
+                "requests": self.requests,
+                "dropped": self.dropped,
+                "clients": {ip: dict(e) for ip, e in self.clients.items()},
+            }
 
 
 def service_run() -> str | None:
@@ -241,7 +258,7 @@ def service_run() -> str | None:
     try:
         start = Path("/proc/self/stat").read_text().rsplit(")", 1)[1].split()[19]
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-    except (OSError, IndexError):
+    except OSError, IndexError:
         return None
     return f"{boot}:{os.getpid()}:{start}"
 
@@ -271,17 +288,33 @@ def body(epoch: float, tracking: dict) -> bytes:
     whole = math.floor(epoch)
     micro = min(round((epoch - whole) * 1e6), 999_999)
     iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(whole)) + f".{micro:06d}Z"
-    leap = {"Normal": "normal", "Insert second": "insert", "Delete second": "delete"}.get(tracking["leap"], "normal")
-    return json.dumps({"time": round(epoch, 6), "iso": iso, "stratum": tracking["stratum"], "leap": leap,
-                       "root_delay": tracking["root_delay"], "root_dispersion": tracking["root_dispersion"]}).encode()
+    leap = {"Normal": "normal", "Insert second": "insert", "Delete second": "delete"}.get(
+        tracking["leap"], "normal"
+    )
+    return json.dumps(
+        {
+            "time": round(epoch, 6),
+            "iso": iso,
+            "stratum": tracking["stratum"],
+            "leap": leap,
+            "root_delay": tracking["root_delay"],
+            "root_dispersion": tracking["root_dispersion"],
+        }
+    ).encode()
 
 
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = MAX_CONNECTIONS
 
-    def __init__(self, address, handler_class, networks: list, slots: int = MAX_CONNECTIONS,
-                 blocked: Blocked | None = None) -> None:
+    def __init__(
+        self,
+        address,
+        handler_class,
+        networks: list,
+        slots: int = MAX_CONNECTIONS,
+        blocked: Blocked | None = None,
+    ) -> None:
         self.networks = networks
         self.blocked = blocked if blocked is not None else Blocked()
         self._slots = threading.BoundedSemaphore(slots)
@@ -314,10 +347,10 @@ def handler(clock: Clock, log: Log):
         # A connection that sends nothing frees its slot after this many seconds
         timeout = 5
 
-        def do_HEAD(self) -> None:  # noqa: N802 (the standard library's name)
+        def do_HEAD(self) -> None:
             self._answer(with_body=False)
 
-        def do_GET(self) -> None:  # noqa: N802
+        def do_GET(self) -> None:
             self._answer(with_body=True)
 
         def _answer(self, with_body: bool) -> None:
@@ -328,17 +361,28 @@ def handler(clock: Clock, log: Log):
             ip = self.client_address[0]
             counted = ip not in LOCALHOST
             if counted and not log.take(ip):
-                self._send(429, b"too many requests\n", "text/plain", None, with_body, {"Retry-After": "1"})
+                self._send(
+                    429, b"too many requests\n", "text/plain", None, with_body, {"Retry-After": "1"}
+                )
                 return
             reading = clock.now()
             if reading is None:
-                self._send(503, b"not synchronized\n", "text/plain", None, with_body, {"Retry-After": "60"})
+                self._send(
+                    503, b"not synchronized\n", "text/plain", None, with_body, {"Retry-After": "60"}
+                )
                 return
             epoch, tracking = reading
             self._send(200, body(epoch, tracking), "application/json", epoch, with_body)
 
-        def _send(self, code: int, content: bytes, kind: str, epoch: float | None, with_body: bool,
-                  extra: dict | None = None) -> None:
+        def _send(
+            self,
+            code: int,
+            content: bytes,
+            kind: str,
+            epoch: float | None,
+            with_body: bool,
+            extra: dict | None = None,
+        ) -> None:
             # Without our own Date: the standard library would add the host's
             self.send_response_only(code)
             self.send_header("Server", self.server_version)
@@ -367,12 +411,17 @@ def handler(clock: Clock, log: Log):
 
 def log_level(name: str | None) -> int:
     return {"debug": logging.DEBUG, "warning": logging.WARNING, "error": logging.ERROR}.get(
-        (name or "").lower(), logging.INFO)
+        (name or "").lower(), logging.INFO
+    )
 
 
 def main() -> None:
-    logging.basicConfig(level=log_level(os.environ.get("LOG_LEVEL")),
-                        format="[%(asctime)s] %(levelname)s: %(message)s", datefmt="%H:%M:%S", stream=sys.stdout)
+    logging.basicConfig(
+        level=log_level(os.environ.get("LOG_LEVEL")),
+        format="[%(asctime)s] %(levelname)s: %(message)s",
+        datefmt="%H:%M:%S",
+        stream=sys.stdout,
+    )
     clock, log, blocked = Clock(), Log(), Blocked()
     networks = read_allowed(ALLOWED)
     blocked.refresh()

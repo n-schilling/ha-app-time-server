@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import os
+from pathlib import Path
 import re
 import signal
 import subprocess
@@ -16,18 +17,17 @@ import tempfile
 import threading
 import time
 import unittest
-import urllib.error
-import urllib.request
-from pathlib import Path
 from unittest import mock
+import urllib.error
 from urllib.parse import parse_qs
+import urllib.request
 
 TESTS = Path(__file__).resolve().parent
 sys.path[:0] = ["/usr/local/lib", str(TESTS.parent / "time_server/rootfs/usr/local/lib")]
 os.environ["PATH"] = f"{TESTS / 'stubs'}:{os.environ['PATH']}"
 os.environ.setdefault("TRACKING", str(TESTS / "fixtures/tracking.csv"))
 
-import chrony_web as w  # noqa: E402
+import chrony_web as w
 
 NOW = 1_800_000_000.0
 DAY = 86400
@@ -55,11 +55,15 @@ class ReadChrony(Fixture):
     def test_fields(self) -> None:
         chrony = w.read_chrony()
         tr = chrony["tracking"]
-        self.assertEqual((tr["refname"], tr["stratum"], tr["leap"]), ("192.53.103.108", 2, "Normal"))
+        self.assertEqual(
+            (tr["refname"], tr["stratum"], tr["leap"]), ("192.53.103.108", 2, "Normal")
+        )
         self.assertAlmostEqual(tr["offset"], 0.000091137)
         self.assertEqual((chrony["requests"], chrony["dropped"]), (62, 0))
-        self.assertEqual([(s["state"], s["reach"], s["poll"], s["last_rx"]) for s in chrony["sources"]],
-                         [("*", 255, 10, 756), ("?", 0, 6, None)])
+        self.assertEqual(
+            [(s["state"], s["reach"], s["poll"], s["last_rx"]) for s in chrony["sources"]],
+            [("*", 255, 10, 756), ("?", 0, 6, None)],
+        )
 
     def test_clients_without_localhost(self) -> None:
         clients = w.read_chrony()["clients"]
@@ -84,13 +88,15 @@ class Store(Fixture):
         data = state.clients.data
         # The client that only used chronyc is no NTP client
         self.assertEqual(sorted(data), ["192.0.2.6", "192.0.2.7"])
-        self.assertEqual({k: data["192.0.2.6"][k] for k in ("first_seen", "last_seen", "name", "requests")},
-                         {"first_seen": NOW - 120, "last_seen": NOW - 120, "name": "plug.lan", "requests": 12})
+        self.assertEqual(
+            {k: data["192.0.2.6"][k] for k in ("first_seen", "last_seen", "name", "requests")},
+            {"first_seen": NOW - 120, "last_seen": NOW - 120, "name": "plug.lan", "requests": 12},
+        )
 
     def test_kept_across_restarts(self) -> None:
         self.state()
         self.assertTrue(self.path.exists())
-        gone = lambda: {**w.read_chrony(), "clients": []}  # noqa: E731
+        gone = lambda: {**w.read_chrony(), "clients": []}
         later = self.state(read=gone, now=NOW + DAY)
         self.assertEqual(later.clients.data["192.0.2.7"]["last_seen"], NOW - 5000)
 
@@ -102,13 +108,15 @@ class Store(Fixture):
 
     def test_forgotten_after_30_days(self) -> None:
         self.state()
-        gone = lambda: {**w.read_chrony(), "clients": []}  # noqa: E731
+        gone = lambda: {**w.read_chrony(), "clients": []}
         self.assertIn("192.0.2.6", self.state(read=gone, now=NOW + 29 * DAY).clients.data)
         self.assertEqual(self.state(read=gone, now=NOW + 31 * DAY).clients.data, {})
 
     def test_name_kept_when_dns_has_none(self) -> None:
         self.state(table={"192.0.2.6": "plug.lan"})
-        self.assertEqual(self.state(now=NOW + 2 * w.NAME_TTL).clients.data["192.0.2.6"]["name"], "plug.lan")
+        self.assertEqual(
+            self.state(now=NOW + 2 * w.NAME_TTL).clients.data["192.0.2.6"]["name"], "plug.lan"
+        )
 
     def test_broken_store_is_kept_aside(self) -> None:
         self.path.write_text("{")
@@ -146,10 +154,21 @@ class Store(Fixture):
 
     def test_at_most_max_clients(self) -> None:
         clients = w.Clients(self.path)
-        clients.data["192.0.2.1"] = {"first_seen": 0, "last_seen": 0, "name": "", "alias": "Old clock"}
-        clients.update([{"ip": "192.0.2.2", "requests": 50, "dropped": 0, "interval": 10, "last": 9000}], {}, NOW)
-        flood = [{"ip": f"2001:db8::{n:x}", "requests": 1, "dropped": 0, "interval": None, "last": 1}
-                 for n in range(w.MAX_CLIENTS + 500)]
+        clients.data["192.0.2.1"] = {
+            "first_seen": 0,
+            "last_seen": 0,
+            "name": "",
+            "alias": "Old clock",
+        }
+        clients.update(
+            [{"ip": "192.0.2.2", "requests": 50, "dropped": 0, "interval": 10, "last": 9000}],
+            {},
+            NOW,
+        )
+        flood = [
+            {"ip": f"2001:db8::{n:x}", "requests": 1, "dropped": 0, "interval": None, "last": 1}
+            for n in range(w.MAX_CLIENTS + 500)
+        ]
         with self.assertLogs("chrony_web", "WARNING") as log:
             clients.update(flood, {}, NOW + 60)
         self.assertEqual(len(clients.data), w.MAX_CLIENTS)
@@ -159,8 +178,20 @@ class Store(Fixture):
         self.assertIn("More than 1000 clients", log.output[0])
         # One warning per hour
         with self.assertNoLogs("chrony_web", "WARNING"):
-            clients.update(flood[:10] + [{"ip": "2001:db8:1::1", "requests": 1, "dropped": 0, "interval": None,
-                                          "last": 1}], {}, NOW + 120)
+            clients.update(
+                [
+                    *flood[:10],
+                    {
+                        "ip": "2001:db8:1::1",
+                        "requests": 1,
+                        "dropped": 0,
+                        "interval": None,
+                        "last": 1,
+                    },
+                ],
+                {},
+                NOW + 120,
+            )
 
     def test_saves_at_most_every_five_minutes(self) -> None:
         clients = w.Clients(self.path)
@@ -214,14 +245,20 @@ class Names(unittest.TestCase):
 
 class Totals(Fixture):
     @staticmethod
-    def counting(requests: int, dropped: int = 0, run: str | None = None, clients: dict | None = None):
+    def counting(
+        requests: int, dropped: int = 0, run: str | None = None, clients: dict | None = None
+    ):
         """chrony's figures with its counters set; clients maps an address to (requests, dropped)."""
+
         def read() -> dict:
             chrony = {**w.read_chrony(), "requests": requests, "dropped": dropped, "run": run}
             if clients is not None:
-                chrony["clients"] = [{"ip": ip, "requests": r, "dropped": d, "interval": 10, "last": 60}
-                                     for ip, (r, d) in clients.items()]
+                chrony["clients"] = [
+                    {"ip": ip, "requests": r, "dropped": d, "interval": 10, "last": 60}
+                    for ip, (r, d) in clients.items()
+                ]
             return chrony
+
         return read
 
     def requests(self, state: w.State, ip: str) -> tuple[int, int]:
@@ -237,15 +274,19 @@ class Totals(Fixture):
         self.assertEqual(self.requests(later, "192.0.2.7"), (8, 0))
         self.assertEqual(later.clients.total("requests"), 78)
         # The second client asks again: counted from zero on top of the 8
-        again = self.state(read=self.counting(45, 0, "b", {"192.0.2.6": (42, 0), "192.0.2.7": (3, 0)}),
-                           now=NOW + 1200)
+        again = self.state(
+            read=self.counting(45, 0, "b", {"192.0.2.6": (42, 0), "192.0.2.7": (3, 0)}),
+            now=NOW + 1200,
+        )
         self.assertEqual(self.requests(again, "192.0.2.7"), (11, 0))
         self.assertEqual(self.requests(again, "192.0.2.6"), (72, 1))
 
     def test_same_chronyd_counts_only_the_growth(self) -> None:
         self.state(read=self.counting(10, 0, "a", {"192.0.2.6": (10, 0)}))
         later = self.state(read=self.counting(25, 0, "a", {"192.0.2.6": (25, 0)}), now=NOW + 600)
-        self.assertEqual((self.requests(later, "192.0.2.6"), later.clients.total("requests")), ((25, 0), 25))
+        self.assertEqual(
+            (self.requests(later, "192.0.2.6"), later.clients.total("requests")), ((25, 0), 25)
+        )
 
     def test_client_dropped_from_chronys_log(self) -> None:
         self.state(read=self.counting(50, 0, "a", {"192.0.2.6": (50, 0)}))
@@ -255,14 +296,31 @@ class Totals(Fixture):
 
     def test_store_of_1_5(self) -> None:
         # No run and no client counters yet: the counters are taken as they are
-        self.path.write_text(json.dumps({
-            "clients": {"192.0.2.6": {"first_seen": NOW - 600, "last_seen": NOW - 60, "name": ""}},
-            "totals": {"since": NOW - 600, "base_requests": 0, "base_dropped": 0, "requests": 30, "dropped": 0}}))
+        self.path.write_text(
+            json.dumps(
+                {
+                    "clients": {
+                        "192.0.2.6": {"first_seen": NOW - 600, "last_seen": NOW - 60, "name": ""}
+                    },
+                    "totals": {
+                        "since": NOW - 600,
+                        "base_requests": 0,
+                        "base_dropped": 0,
+                        "requests": 30,
+                        "dropped": 0,
+                    },
+                }
+            )
+        )
         state = self.state(read=self.counting(35, 0, "a", {"192.0.2.6": (20, 0)}))
-        self.assertEqual((state.clients.total("requests"), self.requests(state, "192.0.2.6")), (35, (20, 0)))
+        self.assertEqual(
+            (state.clients.total("requests"), self.requests(state, "192.0.2.6")), (35, (20, 0))
+        )
         self.assertEqual(state.clients.totals["run"], "a")
 
-    @unittest.skipUnless(Path("/proc/self/stat").exists(), "needs Linux's /proc (runs in the image)")
+    @unittest.skipUnless(
+        Path("/proc/self/stat").exists(), "needs Linux's /proc (runs in the image)"
+    )
     def test_chronyd_run(self) -> None:
         pidfile = Path(self.tmp.name) / "chronyd.pid"
         pidfile.write_text(f"{os.getpid()}\n")
@@ -282,7 +340,9 @@ class Totals(Fixture):
         self.state(read=self.counting(150, 4), now=NOW + 600)
         # The app restarted: chrony counts from zero again
         later = self.state(read=self.counting(20, 1), now=NOW + 1200)
-        self.assertEqual((later.clients.total("requests"), later.clients.total("dropped")), (170, 5))
+        self.assertEqual(
+            (later.clients.total("requests"), later.clients.total("dropped")), (170, 5)
+        )
         self.assertEqual(later.clients.totals["since"], NOW)
         stored = json.loads(self.path.read_text())["totals"]
         self.assertEqual((stored["base_requests"], stored["requests"]), (150, 20))
@@ -305,20 +365,28 @@ class Totals(Fixture):
         self.assertIn("62 seit App-Start", page)
         self.assertIn("seit " + w.Format("de").day(NOW), page)
 
-
     def test_new_client_with_a_new_chronyd_counted_once(self) -> None:
         self.state(read=self.counting(10, 0, "a", {"192.0.2.6": (10, 0)}))
-        later = self.state(read=self.counting(5, 0, "b", {"192.0.2.6": (2, 0), "192.0.2.9": (3, 0)}), now=NOW + 600)
+        later = self.state(
+            read=self.counting(5, 0, "b", {"192.0.2.6": (2, 0), "192.0.2.9": (3, 0)}), now=NOW + 600
+        )
         self.assertEqual(self.requests(later, "192.0.2.9"), (3, 0))
         self.assertEqual(self.requests(later, "192.0.2.6"), (12, 0))
 
 
 def asking(clients: dict[str, tuple[int | None, int, int]], run: str = "a"):
     """chrony's figures with clients given as address: (interval, seconds since the last request, requests)."""
+
     def read() -> dict:
-        return {**w.read_chrony(), "run": run,
-                "clients": [{"ip": ip, "requests": r, "dropped": 0, "interval": i, "last": last}
-                            for ip, (i, last, r) in clients.items()]}
+        return {
+            **w.read_chrony(),
+            "run": run,
+            "clients": [
+                {"ip": ip, "requests": r, "dropped": 0, "interval": i, "last": last}
+                for ip, (i, last, r) in clients.items()
+            ],
+        }
+
     return read
 
 
@@ -327,7 +395,9 @@ class Activity(Fixture):
         # Every 68 minutes: active 70 minutes after its last request, idle after four hours
         state = self.state(read=asking({"192.0.2.6": (12, 4200, 5)}))
         self.assertTrue(w.Clients.active(state.clients.data["192.0.2.6"], NOW))
-        self.assertFalse(w.Clients.active(state.clients.data["192.0.2.6"], NOW - 4200 + 3 * 4096 + 3600))
+        self.assertFalse(
+            w.Clients.active(state.clients.data["192.0.2.6"], NOW - 4200 + 3 * 4096 + 3600)
+        )
         # Every 4 minutes: idle after 1 h 13 min
         state = self.state(read=asking({"192.0.2.7": (8, 4500, 5)}))
         self.assertFalse(w.Clients.active(state.clients.data["192.0.2.7"], NOW))
@@ -360,19 +430,31 @@ class Activity(Fixture):
         self.assertFalse(state.clients.requests_missing(NOW - 60 + w.RECENT))
         self.assertIn("192.0.2.6", state.clients.data)
         # One client of the last week that stopped asking is enough
-        state.clients.data["192.0.2.7"] = {"last_seen": NOW - 60 + w.RECENT - 6 * 3600, "interval": 8}
+        state.clients.data["192.0.2.7"] = {
+            "last_seen": NOW - 60 + w.RECENT - 6 * 3600,
+            "interval": 8,
+        }
         self.assertTrue(state.clients.requests_missing(NOW - 60 + w.RECENT))
 
     def test_status_for_the_publisher(self) -> None:
         status = Path(self.tmp.name) / "status.json"
-        state = w.State(w.Clients(self.path), names(), read=asking({"192.0.2.6": (8, 60, 5)}),
-                        clock=lambda: NOW, status=status)
+        state = w.State(
+            w.Clients(self.path),
+            names(),
+            read=asking({"192.0.2.6": (8, 60, 5)}),
+            clock=lambda: NOW,
+            status=status,
+        )
         state.refresh()
         self.assertEqual(json.loads(status.read_text()), {"at": NOW, "requests_missing": False})
+
         # chronyc does not answer for hours: the kept clients tell
         def fail() -> dict:
             raise subprocess.CalledProcessError(1, "chronyc")
-        later = w.State(w.Clients(self.path), names(), read=fail, clock=lambda: NOW + 3 * 3600, status=status)
+
+        later = w.State(
+            w.Clients(self.path), names(), read=fail, clock=lambda: NOW + 3 * 3600, status=status
+        )
         later.refresh()
         self.assertTrue(json.loads(status.read_text())["requests_missing"])
 
@@ -380,7 +462,10 @@ class Activity(Fixture):
         self.state(read=asking({"192.0.2.6": (8, 60, 5)}))
         page = w.render(self.state(read=asking({}, run="b"), now=NOW + 3 * 3600), "de", None)
         self.assertIn("Kein Client fragt mehr an, letzte Anfrage vor 3 h 1 min", page)
-        self.assertNotIn("Kein Client fragt", w.render(self.state(read=asking({"192.0.2.6": (8, 60, 6)})), "de", None))
+        self.assertNotIn(
+            "Kein Client fragt",
+            w.render(self.state(read=asking({"192.0.2.6": (8, 60, 6)})), "de", None),
+        )
 
     def test_note_explains_activity_and_counting(self) -> None:
         page = w.render(self.state(), "de", None, tab="clients")
@@ -393,16 +478,23 @@ class Views(Fixture):
         state = self.state()
         for tab in ("overview", "upstream", "clients"):
             page = w.render(state, "en", None, tab=tab)
-            header = page[page.index("<header>"):page.index("</header>")]
+            header = page[page.index("<header>") : page.index("</header>")]
             # The menu button first, the name only for screen readers (ha.css hides it with tabs), no icon
-            self.assertRegex(header, r'^<header><a class="icon-button menu" href="" data-ha-menu role="button"'
-                                     r' title="Menu"[^>]*><svg[^>]*><path[^>]*/></svg></a>'
-                                     r'<h1 class="name">Time Server</h1><nav class="tabs">')
+            self.assertRegex(
+                header,
+                r'^<header><a class="icon-button menu" href="" data-ha-menu role="button"'
+                r' title="Menu"[^>]*><svg[^>]*><path[^>]*/></svg></a>'
+                r'<h1 class="name">Time Server</h1><nav class="tabs">',
+            )
             self.assertNotIn("<img", header)
-            self.assertEqual(re.findall(r'<a class="tab[a-z ]*" href="([^"]*)"', header),
-                             ["?tab=overview", "?tab=upstream", "?tab=clients"])
-            self.assertEqual(re.findall(r'<a class="tab active" href="([^"]*)" aria-current="page">', header),
-                             [f"?tab={tab}"])
+            self.assertEqual(
+                re.findall(r'<a class="tab[a-z ]*" href="([^"]*)"', header),
+                ["?tab=overview", "?tab=upstream", "?tab=clients"],
+            )
+            self.assertEqual(
+                re.findall(r'<a class="tab active" href="([^"]*)" aria-current="page">', header),
+                [f"?tab={tab}"],
+            )
         self.assertIn("<span>Übersicht</span>", w.render(state, "de", None))
 
     def test_shared_frame_script_after_the_language(self) -> None:
@@ -413,17 +505,27 @@ class Views(Fixture):
         self.assertIn("handleSafeArea: true", frame)
         self.assertTrue(w.SCRIPT.startswith(lang + frame))
         page = w.render(self.state(), "en", None)
-        self.assertEqual(page.count("</script>"), 1)  # one script element (the comments name <script>)
+        self.assertEqual(
+            page.count("</script>"), 1
+        )  # one script element (the comments name <script>)
         self.assertIn(f"<script>{w.SCRIPT}</script>", page)
         self.assertIn("viewport-fit=cover", page)
 
     def test_menu_button_in_both_languages(self) -> None:
-        self.assertIn('data-ha-menu role="button" title="Menü" aria-label="Menü"', w.render(self.state(), "de", None))
-        self.assertIn('data-ha-menu role="button" title="Menu" aria-label="Menu"', w.render(self.state(), "en", None))
+        self.assertIn(
+            'data-ha-menu role="button" title="Menü" aria-label="Menü"',
+            w.render(self.state(), "de", None),
+        )
+        self.assertIn(
+            'data-ha-menu role="button" title="Menu" aria-label="Menu"',
+            w.render(self.state(), "en", None),
+        )
 
     def test_each_detail_once(self) -> None:
         state = self.state()
-        overview, upstream, clients = (w.render(state, "en", None, tab=t) for t in ("overview", "upstream", "clients"))
+        overview, upstream, clients = (
+            w.render(state, "en", None, tab=t) for t in ("overview", "upstream", "clients")
+        )
         self.assertIn('href="?tab=upstream"><svg', overview)
         self.assertIn('href="?tab=clients"><svg', overview)
         self.assertIn("RMS offset", upstream)
@@ -443,9 +545,22 @@ class Views(Fixture):
 class Editing(Fixture):
     def test_name_and_note(self) -> None:
         state = self.state(table={"192.0.2.6": "plug.lan"})
-        self.assertEqual(state.change({"action": "edit", "ip": "192.0.2.6", "name": " Fridge ", "note": "behind\nthe door"}), 204)
+        self.assertEqual(
+            state.change(
+                {
+                    "action": "edit",
+                    "ip": "192.0.2.6",
+                    "name": " Fridge ",
+                    "note": "behind\nthe door",
+                }
+            ),
+            204,
+        )
         entry = json.loads(self.path.read_text())["clients"]["192.0.2.6"]
-        self.assertEqual((entry["alias"], entry["note"], entry["name"]), ("Fridge", "behind the door", "plug.lan"))
+        self.assertEqual(
+            (entry["alias"], entry["note"], entry["name"]),
+            ("Fridge", "behind the door", "plug.lan"),
+        )
         page = w.render(state, "en", None, tab="clients")
         self.assertIn('data-name="fridge"', page)
         self.assertIn('<span class="sub memo" title="behind the door">behind the door</span>', page)
@@ -469,7 +584,9 @@ class Editing(Fixture):
 
     def test_unknown_client_or_action(self) -> None:
         state = self.state()
-        self.assertEqual(state.change({"action": "edit", "ip": "192.0.2.99", "name": "x", "note": ""}), 404)
+        self.assertEqual(
+            state.change({"action": "edit", "ip": "192.0.2.99", "name": "x", "note": ""}), 404
+        )
         for body in ({"action": "drop", "ip": "192.0.2.6"}, {"action": "edit"}):
             with self.assertRaises(ValueError):
                 state.change(body)
@@ -517,15 +634,37 @@ class Forgetting(Fixture):
 class Http(Fixture):
     """Clients of the HTTP time service, taken from its log."""
 
-    def log(self, clients: dict, run: str = "h1", requests: int | None = None, dropped: int = 0) -> None:
+    def log(
+        self, clients: dict, run: str = "h1", requests: int | None = None, dropped: int = 0
+    ) -> None:
         total = sum(c[0] for c in clients.values()) if requests is None else requests
-        self.http.write_text(json.dumps({"run": run, "requests": total, "dropped": dropped, "clients": {
-            ip: {"requests": r, "dropped": d, "last": last, **({"interval": i} if i is not None else {})}
-            for ip, (r, d, last, i) in clients.items()}}))
+        self.http.write_text(
+            json.dumps(
+                {
+                    "run": run,
+                    "requests": total,
+                    "dropped": dropped,
+                    "clients": {
+                        ip: {
+                            "requests": r,
+                            "dropped": d,
+                            "last": last,
+                            **({"interval": i} if i is not None else {}),
+                        }
+                        for ip, (r, d, last, i) in clients.items()
+                    },
+                }
+            )
+        )
 
     def http_state(self, read=None, now: float = NOW) -> w.State:
-        state = w.State(w.Clients(self.path), names(), read=read or asking({}), clock=lambda: now,
-                        http_log=self.http)
+        state = w.State(
+            w.Clients(self.path),
+            names(),
+            read=read or asking({}),
+            clock=lambda: now,
+            http_log=self.http,
+        )
         state.refresh()
         return state
 
@@ -544,30 +683,41 @@ class Http(Fixture):
         state = self.http_state()
         entry = state.clients.data["192.0.2.20"]
         self.assertEqual(sorted(state.clients.data), ["192.0.2.20"])
-        self.assertEqual((w.Clients.protocols(entry), w.Clients.requests(entry), w.Clients.dropped(entry)),
-                         (["HTTP"], 3, 1))
+        self.assertEqual(
+            (w.Clients.protocols(entry), w.Clients.requests(entry), w.Clients.dropped(entry)),
+            (["HTTP"], 3, 1),
+        )
         self.assertEqual((entry["last_seen"], w.interval_of(entry)), (NOW - 50, 6))
         page = w.render(state, "en", None, tab="clients")
         self.assertIn('<td class="proto">HTTP</td>', page)
-        self.assertIn('data-requests="3" data-dropped="1" data-protocol="http" data-interval="6"', page)
+        self.assertIn(
+            'data-requests="3" data-dropped="1" data-protocol="http" data-interval="6"', page
+        )
         self.assertIn('<th data-sort="protocol">Protocol</th>', page)
 
     def test_client_over_both_protocols(self) -> None:
         self.log({"192.0.2.6": (5, 0, NOW - 10, None)})
         state = self.http_state(read=asking({"192.0.2.6": (8, 60, 30)}))
         entry = state.clients.data["192.0.2.6"]
-        self.assertEqual((w.Clients.protocols(entry), w.Clients.requests(entry)), (["NTP", "HTTP"], 35))
+        self.assertEqual(
+            (w.Clients.protocols(entry), w.Clients.requests(entry)), (["NTP", "HTTP"], 35)
+        )
         # The later request of the two
         self.assertEqual(entry["last_seen"], NOW - 10)
         # chrony's interval comes first
         self.assertEqual(w.interval_of(entry), 8)
-        self.assertIn('<td class="proto">NTP, HTTP</td>', w.render(state, "en", None, tab="clients"))
+        self.assertIn(
+            '<td class="proto">NTP, HTTP</td>', w.render(state, "en", None, tab="clients")
+        )
 
     def test_totals_on_the_overview(self) -> None:
         self.log({"192.0.2.20": (3, 0, NOW - 50, None)}, requests=7, dropped=2)
         page = w.render(self.http_state(), "de", None)
-        self.assertRegex(page, r'<th>HTTP-Anfragen</th><td>7<span class="sub">seit [0-9.]+ · 7 seit App-Start · '
-                               r'Verworfen 2</span>')
+        self.assertRegex(
+            page,
+            r'<th>HTTP-Anfragen</th><td>7<span class="sub">seit [0-9.]+ · 7 seit App-Start · '
+            r"Verworfen 2</span>",
+        )
 
     def test_counts_survive_a_new_service(self) -> None:
         self.log({"192.0.2.20": (3, 0, NOW - 50, None)})
@@ -674,8 +824,16 @@ class Blocking(Fixture):
             if fail:
                 raise subprocess.CalledProcessError(1, "chronyc")
             self.commands.append(args)
-        state = w.State(w.Clients(self.path), names(), read=read or asking({"192.0.2.6": (8, 60, 30)}),
-                        clock=lambda: now, blocked=self.blocked, allowed=self.allowed, command=command)
+
+        state = w.State(
+            w.Clients(self.path),
+            names(),
+            read=read or asking({"192.0.2.6": (8, 60, 30)}),
+            clock=lambda: now,
+            blocked=self.blocked,
+            allowed=self.allowed,
+            command=command,
+        )
         state.refresh()
         return state
 
@@ -739,7 +897,9 @@ class Blocking(Fixture):
         self.assertIn("192.0.2.6", later.clients.data)
 
     def test_not_counted_for_requests_missing(self) -> None:
-        state = self.blocking_state(read=asking({"192.0.2.6": (8, 60, 30), "192.0.2.7": (8, 60, 30)}))
+        state = self.blocking_state(
+            read=asking({"192.0.2.6": (8, 60, 30), "192.0.2.7": (8, 60, 30)})
+        )
         state.change({"action": "block", "ip": "192.0.2.6"})
         self.assertFalse(state.clients.requests_missing(NOW))
         state.change({"action": "block", "ip": "192.0.2.7"})
@@ -755,13 +915,16 @@ class Blocking(Fixture):
             if args == ("deny", "192.0.2.6") and not started.is_set():
                 started.set()
                 release.wait(5)
+
         state.change({"action": "block", "ip": "192.0.2.6"})
         state._command = slow
         state._read = asking({"192.0.2.6": (8, 60, 30), "192.0.2.7": (8, 60, 30)}, run="b")
         renewing = threading.Thread(target=state.refresh)
         renewing.start()
         started.wait(5)
-        blocking = threading.Thread(target=state.change, args=({"action": "block", "ip": "192.0.2.7"},))
+        blocking = threading.Thread(
+            target=state.change, args=({"action": "block", "ip": "192.0.2.7"},)
+        )
         blocking.start()
         release.set()
         renewing.join(5)
@@ -784,8 +947,10 @@ class Blocking(Fixture):
 class Formatting(unittest.TestCase):
     def test_durations(self) -> None:
         de = w.Format("de")
-        self.assertEqual([de.duration(s) for s in (0.25, 45, 125, 3600, 3720, 86400, 90000)],
-                         ["0,2 s", "45 s", "2 min", "1 h", "1 h 2 min", "1 d", "1 d 1 h"])
+        self.assertEqual(
+            [de.duration(s) for s in (0.25, 45, 125, 3600, 3720, 86400, 90000)],
+            ["0,2 s", "45 s", "2 min", "1 h", "1 h 2 min", "1 d", "1 d 1 h"],
+        )
         self.assertEqual(de.ago(300), "vor 5 min")
         self.assertEqual(w.Format("en").ago(300), "5 min ago")
 
@@ -846,11 +1011,13 @@ class Page(Fixture):
 
     def test_client_chrony_forgot(self) -> None:
         self.state()
-        gone = lambda: {**w.read_chrony(), "clients": []}  # noqa: E731
+        gone = lambda: {**w.read_chrony(), "clients": []}
         page = w.render(self.state(read=gone, now=NOW + 3600), "en", None, tab="clients")
         self.assertIn("1 h 2 min ago", page)
         # Its requests and the last interval chrony knew stay from the store
-        self.assertIn('data-requests="12" data-dropped="0" data-protocol="ntp" data-interval="8"', page)
+        self.assertIn(
+            'data-requests="12" data-dropped="0" data-protocol="ntp" data-interval="8"', page
+        )
 
     def test_names_from_dns_escaped(self) -> None:
         state = self.state(table={"192.0.2.6": '<img src=x onerror="alert(1)">'})
@@ -871,25 +1038,33 @@ class Page(Fixture):
     def test_version_at_the_bottom(self) -> None:
         page = w.render(self.state(), "en", None, version="2.1.0")
         self.assertIn('<footer class="version">Time Server 2.1.0</footer>', page)
-        self.assertIn('<footer class="version">Time Server</footer>', w.render(self.state(), "en", None))
+        self.assertIn(
+            '<footer class="version">Time Server</footer>', w.render(self.state(), "en", None)
+        )
 
     def test_same_header_as_every_app(self) -> None:
         """Menu, h1, tabs, then stamp, refresh and settings, in this order (STANDARD.md, section 7)."""
         state = self.state()
         page = w.render(state, "de", "a1b2c3d4_time_server")
         stamp = time.strftime("%H:%M:%S", time.localtime(state.at))
-        self.assertRegex(page, '<header><a class="icon-button menu" href="" data-ha-menu role="button" title="Menü"[^>]*>'
-                               '<svg[^>]*><path[^>]*/></svg></a><h1 class="name">Time Server</h1>'
-                               '<nav class="tabs">.*</nav><div class="actions" id="actions">'
-                               f'<span class="stamp opt">Stand {stamp}</span>'
-                               '<a class="icon-button" href="" id="refresh" role="button" title="Aktualisieren"[^>]*>'
-                               '<svg[^>]*><path[^>]*/></svg></a>'
-                               '<a class="icon-button" href="/config/app/a1b2c3d4_time_server/config" target="_top"'
-                               ' title="Einstellungen"[^>]*><svg[^>]*><path[^>]*/></svg></a></div></header>')
+        self.assertRegex(
+            page,
+            '<header><a class="icon-button menu" href="" data-ha-menu role="button" title="Menü"[^>]*>'
+            '<svg[^>]*><path[^>]*/></svg></a><h1 class="name">Time Server</h1>'
+            '<nav class="tabs">.*</nav><div class="actions" id="actions">'
+            f'<span class="stamp opt">Stand {stamp}</span>'
+            '<a class="icon-button" href="" id="refresh" role="button" title="Aktualisieren"[^>]*>'
+            "<svg[^>]*><path[^>]*/></svg></a>"
+            '<a class="icon-button" href="/config/app/a1b2c3d4_time_server/config" target="_top"'
+            ' title="Einstellungen"[^>]*><svg[^>]*><path[^>]*/></svg></a></div></header>',
+        )
         # Without a slug no settings button; before the first read the time of the request
         state.at = 0.0
         page = w.render(state, "en", None, now=NOW)
-        self.assertIn(f'<span class="stamp opt">As of {time.strftime("%H:%M:%S", time.localtime(NOW))}</span>', page)
+        self.assertIn(
+            f'<span class="stamp opt">As of {time.strftime("%H:%M:%S", time.localtime(NOW))}</span>',
+            page,
+        )
         self.assertNotIn("/config/app/", page)
 
     def test_shared_stylesheet(self) -> None:
@@ -906,13 +1081,21 @@ class Page(Fixture):
 
     def test_view_from_the_query(self) -> None:
         """Every view is ?tab=<view>; without tab (or with an unknown one) the overview."""
-        for query, tab in (("", "overview"), ("tab=overview", "overview"), ("tab=upstream", "upstream"),
-                           ("tab=clients", "clients"), ("tab=nope", "overview"), ("refresh=1", "overview")):
+        for query, tab in (
+            ("", "overview"),
+            ("tab=overview", "overview"),
+            ("tab=upstream", "upstream"),
+            ("tab=clients", "clients"),
+            ("tab=nope", "overview"),
+            ("refresh=1", "overview"),
+        ):
             self.assertEqual(w.tab_of(parse_qs(query)), tab, query)
 
     def test_log_level_from_the_option(self) -> None:
-        self.assertEqual([w.log_level(n) for n in ("debug", "info", "warning", "error", None)],
-                         [logging.DEBUG, logging.INFO, logging.WARNING, logging.ERROR, logging.INFO])
+        self.assertEqual(
+            [w.log_level(n) for n in ("debug", "info", "warning", "error", None)],
+            [logging.DEBUG, logging.INFO, logging.WARNING, logging.ERROR, logging.INFO],
+        )
 
     def test_chronyc_failure_logged_once(self) -> None:
         calls = []
@@ -947,10 +1130,13 @@ class Page(Fixture):
     def test_chronyc_down(self) -> None:
         def fail() -> dict:
             raise subprocess.CalledProcessError(1, "chronyc")
+
         state = self.state(read=fail)
         self.assertIn("chronyc does not answer.", w.render(state, "en", None))
         self.assertIn("chronyc does not answer.", w.render(state, "en", None, tab="upstream"))
-        self.assertIn("No client has asked for the time yet.", w.render(state, "en", None, tab="clients"))
+        self.assertIn(
+            "No client has asked for the time yet.", w.render(state, "en", None, tab="clients")
+        )
 
 
 class Server(Fixture):
@@ -970,7 +1156,9 @@ class Server(Fixture):
                 return err.code, err.read().decode()
 
     def test_only_the_ingress_proxy(self) -> None:
-        self.assertEqual(self.get(self.serve({w.INGRESS_PEER}) + "/"), (403, "only through Home Assistant"))
+        self.assertEqual(
+            self.get(self.serve({w.INGRESS_PEER}) + "/"), (403, "only through Home Assistant")
+        )
 
     def test_other_peers_closed_before_a_thread_starts(self) -> None:
         server = w.Server(("127.0.0.1", 0), w.handler(self.state(), None, set()))
@@ -1020,7 +1208,9 @@ class Server(Fixture):
         self.assertEqual(len(reads), 1)
 
     def post(self, url: str, body: bytes, kind: str = "application/json") -> int:
-        request = urllib.request.Request(url, data=body, method="POST", headers={"Content-Type": kind})
+        request = urllib.request.Request(
+            url, data=body, method="POST", headers={"Content-Type": kind}
+        )
         try:
             with urllib.request.urlopen(request) as answer:
                 return answer.status
@@ -1030,17 +1220,34 @@ class Server(Fixture):
 
     def test_changes_from_the_page(self) -> None:
         base = self.serve(set()) + "/"
-        edit = json.dumps({"action": "edit", "ip": "192.0.2.6", "name": "Fridge", "note": "kitchen"}).encode()
+        edit = json.dumps(
+            {"action": "edit", "ip": "192.0.2.6", "name": "Fridge", "note": "kitchen"}
+        ).encode()
         self.assertEqual(self.post(base, edit), 204)
-        self.assertEqual(json.loads(self.path.read_text())["clients"]["192.0.2.6"]["alias"], "Fridge")
+        self.assertEqual(
+            json.loads(self.path.read_text())["clients"]["192.0.2.6"]["alias"], "Fridge"
+        )
         # A form of another site cannot send JSON
-        self.assertEqual(self.post(base, b"action=forget&ip=192.0.2.6", "application/x-www-form-urlencoded"), 415)
+        self.assertEqual(
+            self.post(base, b"action=forget&ip=192.0.2.6", "application/x-www-form-urlencoded"), 415
+        )
         self.assertEqual(self.post(base, b"{", "application/json"), 400)
-        self.assertEqual(self.post(base, json.dumps({"action": "edit", "ip": "192.0.2.6", "name": "",
-                                                     "note": "x" * 121}).encode()), 400)
+        self.assertEqual(
+            self.post(
+                base,
+                json.dumps(
+                    {"action": "edit", "ip": "192.0.2.6", "name": "", "note": "x" * 121}
+                ).encode(),
+            ),
+            400,
+        )
         self.assertEqual(self.post(base, b"x" * (w.BODY_MAX + 1)), 400)
-        self.assertEqual(self.post(base, json.dumps({"action": "forget", "ip": "192.0.2.99"}).encode()), 404)
-        self.assertEqual(self.post(base, json.dumps({"action": "forget", "ip": "192.0.2.6"}).encode()), 204)
+        self.assertEqual(
+            self.post(base, json.dumps({"action": "forget", "ip": "192.0.2.99"}).encode()), 404
+        )
+        self.assertEqual(
+            self.post(base, json.dumps({"action": "forget", "ip": "192.0.2.6"}).encode()), 204
+        )
 
     def test_security_headers(self) -> None:
         # STANDARD.md §3: the page's one script by its hash, nothing from elsewhere, framed by Home Assistant only
@@ -1057,27 +1264,41 @@ class Server(Fixture):
             with answer:
                 policy = answer.headers["Content-Security-Policy"]
                 self.assertIn(f"script-src 'sha256-{digest}'", policy, path)
-                self.assertNotIn("unsafe-inline';", policy.split("script-src", 1)[1].split(";", 1)[0], path)
-                for part in ("default-src 'none'", "frame-ancestors 'self'", "base-uri 'none'", "form-action 'none'"):
+                self.assertNotIn(
+                    "unsafe-inline';", policy.split("script-src", 1)[1].split(";", 1)[0], path
+                )
+                for part in (
+                    "default-src 'none'",
+                    "frame-ancestors 'self'",
+                    "base-uri 'none'",
+                    "form-action 'none'",
+                ):
                     self.assertIn(part, policy, path)
                 self.assertEqual(answer.headers["X-Content-Type-Options"], "nosniff", path)
                 self.assertEqual(answer.headers["Referrer-Policy"], "same-origin", path)
 
     def test_changes_only_through_the_ingress_proxy(self) -> None:
         base = self.serve({w.INGRESS_PEER}) + "/"
-        self.assertEqual(self.post(base, json.dumps({"action": "forget", "ip": "192.0.2.6"}).encode()), 403)
+        self.assertEqual(
+            self.post(base, json.dumps({"action": "forget", "ip": "192.0.2.6"}).encode()), 403
+        )
 
     def test_app_icon(self) -> None:
         # The store icon, copied into the image; the page links it relative to the ingress path
         # (in the image the checkout is not there; the image's copy is then the one to serve)
         repo = TESTS.parent / "time_server/icon.png"
         icon = repo.read_bytes() if repo.exists() else w.APP_ICON
-        self.assertTrue(icon and icon.startswith(b"\x89PNG"), "icon.png in the image or the checkout")
+        self.assertTrue(
+            icon and icon.startswith(b"\x89PNG"), "icon.png in the image or the checkout"
+        )
         base = self.serve(set())
         w.APP_ICON, saved = icon, w.APP_ICON
         try:
             with urllib.request.urlopen(base + "/icon.png") as answer:
-                self.assertEqual((answer.status, answer.headers["Content-Type"], answer.read()), (200, "image/png", icon))
+                self.assertEqual(
+                    (answer.status, answer.headers["Content-Type"], answer.read()),
+                    (200, "image/png", icon),
+                )
                 self.assertEqual(answer.headers["Cache-Control"], "max-age=86400")
             self.assertEqual(self.post(base + "/icon.png", b"{}"), 405)
             w.APP_ICON = None
@@ -1090,13 +1311,18 @@ class Server(Fixture):
         base = self.serve(set())
         self.assertNotIn("<dialog", self.get(base + "/")[1])
         page = self.get(base + "/?tab=clients")[1]
-        self.assertRegex(page, r'</main><dialog id="edit".*</dialog><footer class="version">Time Server 2\.1\.0</footer></body>')
+        self.assertRegex(
+            page,
+            r'</main><dialog id="edit".*</dialog><footer class="version">Time Server 2\.1\.0</footer></body>',
+        )
         self.assertIn(f'maxlength="{w.NOTE_MAX}"', page)
         self.assertIn('class="icon-button small edit"', page)
 
     def test_store_written_as_json(self) -> None:
         self.state()
-        self.assertEqual(sorted(json.loads(self.path.read_text())["clients"]), ["192.0.2.6", "192.0.2.7"])
+        self.assertEqual(
+            sorted(json.loads(self.path.read_text())["clients"]), ["192.0.2.6", "192.0.2.7"]
+        )
 
 
 class Stop(Exception):
@@ -1114,6 +1340,7 @@ def one_round(module, seconds: float):
             sleep(wait)
             return
         raise Stop
+
     return mock.patch.object(module.time, "sleep", pause)
 
 
@@ -1123,8 +1350,10 @@ class Files(Fixture):
     def test_page_without_the_shared_stylesheet(self) -> None:
         w.stylesheet.cache_clear()
         self.addCleanup(w.stylesheet.cache_clear)
-        with mock.patch.object(w, "STYLESHEET", Path(self.tmp.name) / "ha.css"), \
-                self.assertLogs("chrony_web", "WARNING") as log:
+        with (
+            mock.patch.object(w, "STYLESHEET", Path(self.tmp.name) / "ha.css"),
+            self.assertLogs("chrony_web", "WARNING") as log,
+        ):
             page = w.render(self.state(), "en", None)
         self.assertIn("Cannot read the stylesheet", log.output[0])
         # The page's own rules still come, in their own block
@@ -1132,8 +1361,10 @@ class Files(Fixture):
         self.assertIn(".dot.on", page)
 
     def test_shared_script_without_the_frame_script(self) -> None:
-        with mock.patch.object(w, "FRAME_SCRIPT_FILE", Path(self.tmp.name) / "ha-frame.js"), \
-                self.assertLogs("chrony_web", "WARNING") as log:
+        with (
+            mock.patch.object(w, "FRAME_SCRIPT_FILE", Path(self.tmp.name) / "ha-frame.js"),
+            self.assertLogs("chrony_web", "WARNING") as log,
+        ):
             script = w.shared_script()
         self.assertIn("ha-frame.js", log.output[0])
         self.assertEqual(script, w.SHARED_SCRIPT_FILE.read_text(encoding="utf-8"))
@@ -1155,9 +1386,15 @@ class Files(Fixture):
 
     def test_status_and_blocked_list_that_cannot_be_written(self) -> None:
         gone = Path(self.tmp.name) / "gone"
-        state = w.State(w.Clients(self.path), names(), read=asking({"192.0.2.6": (8, 60, 30)}),
-                        clock=lambda: NOW, status=gone / "status.json", blocked=gone / "blocked.json",
-                        command=lambda *args: None)
+        state = w.State(
+            w.Clients(self.path),
+            names(),
+            read=asking({"192.0.2.6": (8, 60, 30)}),
+            clock=lambda: NOW,
+            status=gone / "status.json",
+            blocked=gone / "blocked.json",
+            command=lambda *args: None,
+        )
         with self.assertLogs("chrony_web", "WARNING") as log:
             state.refresh()
             state.refresh()
@@ -1171,8 +1408,10 @@ class Files(Fixture):
             state._read = asking({"192.0.2.6": (8, 60, 30)}, run="b")
             state.refresh()
         self.assertEqual([r.levelname for r in log.records], ["INFO", "INFO"])
-        self.assertEqual(json.loads((gone / "status.json").read_text()), {"at": round(NOW),
-                                                                          "requests_missing": False})
+        self.assertEqual(
+            json.loads((gone / "status.json").read_text()),
+            {"at": round(NOW), "requests_missing": False},
+        )
         self.assertEqual(json.loads((gone / "blocked.json").read_text()), [])
 
     def test_served_networks_unreadable(self) -> None:
@@ -1223,10 +1462,21 @@ class Chronyd(Fixture):
             if refuse[0] and args[0] == "deny":
                 raise subprocess.CalledProcessError(1, "chronyc")
             commands.append(args)
+
         clients = w.Clients(self.path)
-        clients.data["192.0.2.6"] = {"first_seen": NOW, "last_seen": NOW, "name": "", "blocked": True}
-        state = w.State(clients, names(), read=asking({"192.0.2.6": (8, 60, 30)}), clock=lambda: NOW,
-                        command=command)
+        clients.data["192.0.2.6"] = {
+            "first_seen": NOW,
+            "last_seen": NOW,
+            "name": "",
+            "blocked": True,
+        }
+        state = w.State(
+            clients,
+            names(),
+            read=asking({"192.0.2.6": (8, 60, 30)}),
+            clock=lambda: NOW,
+            command=command,
+        )
         with self.assertLogs("chrony_web", "WARNING") as log:
             state.refresh()
             state.refresh()
@@ -1242,9 +1492,13 @@ class Chronyd(Fixture):
         self.assertEqual(len(commands), 1)
 
     def test_blocked_at_most_block_max(self) -> None:
-        state = w.State(w.Clients(self.path), names(),
-                        read=asking({"192.0.2.6": (8, 60, 30), "192.0.2.7": (8, 60, 30)}),
-                        clock=lambda: NOW, command=lambda *args: None)
+        state = w.State(
+            w.Clients(self.path),
+            names(),
+            read=asking({"192.0.2.6": (8, 60, 30), "192.0.2.7": (8, 60, 30)}),
+            clock=lambda: NOW,
+            command=lambda *args: None,
+        )
         state.refresh()
         with mock.patch.object(w, "BLOCK_MAX", 1):
             self.assertEqual(state.change({"action": "block", "ip": "192.0.2.6"}), 204)
@@ -1258,8 +1512,10 @@ class Chronyd(Fixture):
         self.assertIsNotNone(state.chrony)
 
     def test_unknown_time(self) -> None:
-        self.assertEqual((w.Format("en").when(None), w.Format("de").when(None)),
-                         (w.TEXT["en"]["unknown"], w.TEXT["de"]["unknown"]))
+        self.assertEqual(
+            (w.Format("en").when(None), w.Format("de").when(None)),
+            (w.TEXT["en"]["unknown"], w.TEXT["de"]["unknown"]),
+        )
 
 
 class HttpRestart(Http):
@@ -1271,7 +1527,9 @@ class HttpRestart(Http):
         self.log({"192.0.2.21": (1, 0, NOW + 5, None)}, run="h2")
         state.refresh()
         # More requests in the new run than in the old one: still counted on top
-        self.log({"192.0.2.20": (4, 0, NOW + 9, None), "192.0.2.21": (1, 0, NOW + 5, None)}, run="h2")
+        self.log(
+            {"192.0.2.20": (4, 0, NOW + 9, None), "192.0.2.21": (1, 0, NOW + 5, None)}, run="h2"
+        )
         state.refresh()
         self.assertEqual(w.Clients.requests(state.clients.data["192.0.2.20"]), 7)
         self.assertEqual(w.Clients.requests(state.clients.data["192.0.2.21"]), 2)
@@ -1290,6 +1548,7 @@ class HttpRestart(Http):
     def test_clients_kept_while_chronyc_fails(self) -> None:
         def fail() -> dict:
             raise subprocess.CalledProcessError(1, "chronyc")
+
         self.log({"192.0.2.20": (3, 0, NOW - 50, None)})
         with self.assertLogs("chrony_web", "WARNING"):
             state = self.http_state(read=fail)
@@ -1318,16 +1577,28 @@ class Main(Fixture):
         def terminate() -> None:
             up.wait(5)
             os.kill(os.getpid(), signal.SIGTERM)
+
         tmp = Path(self.tmp.name)
         started = []
         self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
-        with mock.patch.multiple(w, PORT=0, STORE=self.path, STATUS=tmp / "status.json",
-                                 HTTP_LOG=tmp / "http.json", BLOCKED=tmp / "blocked.json",
-                                 ALLOWED=tmp / "allowed", Server=Server), \
-                mock.patch.object(w.State, "run", lambda state: started.append(state)), \
-                mock.patch.object(w.logging, "basicConfig") as config, \
-                mock.patch.dict(os.environ, {"HOSTNAME": "a1b2c3d4-time-server", "APP_VERSION": "9.9.9"}), \
-                self.assertLogs("chrony_web", "INFO") as log:
+        with (
+            mock.patch.multiple(
+                w,
+                PORT=0,
+                STORE=self.path,
+                STATUS=tmp / "status.json",
+                HTTP_LOG=tmp / "http.json",
+                BLOCKED=tmp / "blocked.json",
+                ALLOWED=tmp / "allowed",
+                Server=Server,
+            ),
+            mock.patch.object(w.State, "run", lambda state: started.append(state)),
+            mock.patch.object(w.logging, "basicConfig") as config,
+            mock.patch.dict(
+                os.environ, {"HOSTNAME": "a1b2c3d4-time-server", "APP_VERSION": "9.9.9"}
+            ),
+            self.assertLogs("chrony_web", "INFO") as log,
+        ):
             threading.Thread(target=terminate, daemon=True).start()
             with self.assertRaises(SystemExit):
                 w.main()

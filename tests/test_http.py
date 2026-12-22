@@ -9,23 +9,29 @@ import ipaddress
 import json
 import logging
 import os
+from pathlib import Path
 import signal
 import socket
 import sys
 import tempfile
 import threading
 import unittest
-from pathlib import Path
 from unittest import mock
 
 TESTS = Path(__file__).resolve().parent
 sys.path[:0] = ["/usr/local/lib", str(TESTS.parent / "time_server/rootfs/usr/local/lib")]
 
-import time_http as h  # noqa: E402
+import time_http as h
 
 NOW = 1_800_000_000.25
-SYNCED = {"refid": "C035676C", "stratum": 2, "correction": 0.5, "root_delay": 0.012, "root_dispersion": 0.002,
-          "leap": "Normal"}
+SYNCED = {
+    "refid": "C035676C",
+    "stratum": 2,
+    "correction": 0.5,
+    "root_delay": 0.012,
+    "root_dispersion": 0.002,
+    "leap": "Normal",
+}
 
 
 class Ticks:
@@ -71,6 +77,7 @@ class Time(unittest.TestCase):
     def test_chronyc_failure_logged_once(self) -> None:
         def fail() -> dict:
             raise OSError("no chronyc")
+
         c = h.Clock(read=fail)
         with self.assertLogs("time_http", "WARNING") as logs:
             c.refresh()
@@ -79,8 +86,17 @@ class Time(unittest.TestCase):
 
     def test_body(self) -> None:
         data = json.loads(h.body(NOW, SYNCED))
-        self.assertEqual(data, {"time": NOW, "iso": "2027-01-15T08:00:00.250000Z", "stratum": 2, "leap": "normal",
-                                "root_delay": 0.012, "root_dispersion": 0.002})
+        self.assertEqual(
+            data,
+            {
+                "time": NOW,
+                "iso": "2027-01-15T08:00:00.250000Z",
+                "stratum": 2,
+                "leap": "normal",
+                "root_delay": 0.012,
+                "root_dispersion": 0.002,
+            },
+        )
 
     def test_http_date(self) -> None:
         self.assertEqual(h.http_date(NOW), "Fri, 15 Jan 2027 08:00:00 GMT")
@@ -93,7 +109,9 @@ class Networks(unittest.TestCase):
             path.write_text("10.0.0.0/8\nfd00::/8\nnonsense\n")
             with self.assertLogs("time_http", "WARNING"):
                 networks = h.read_allowed(path)
-        self.assertEqual(networks, [ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("fd00::/8")])
+        self.assertEqual(
+            networks, [ipaddress.ip_network("10.0.0.0/8"), ipaddress.ip_network("fd00::/8")]
+        )
         self.assertTrue(h.admitted("10.1.2.3", networks))
         self.assertTrue(h.admitted("::ffff:10.1.2.3", networks))
         self.assertTrue(h.admitted("fd00::1", networks))
@@ -129,14 +147,18 @@ class Log(unittest.TestCase):
     def test_rate_limit_like_chrony(self) -> None:
         mono = Ticks()
         log = h.Log(clock=lambda: NOW, monotonic=mono)
-        self.assertEqual([log.take("192.0.2.1") for _ in range(h.BURST + 2)], [True] * h.BURST + [False, False])
+        self.assertEqual(
+            [log.take("192.0.2.1") for _ in range(h.BURST + 2)], [True] * h.BURST + [False, False]
+        )
         # Another address has a burst of its own
         self.assertTrue(log.take("192.0.2.2"))
         # One more a second
         mono.at = 1
         self.assertEqual([log.take("192.0.2.1"), log.take("192.0.2.1")], [True, False])
         snap = log.snapshot("run")
-        self.assertEqual(snap["clients"]["192.0.2.1"], {"requests": h.BURST + 1, "dropped": 3, "last": NOW})
+        self.assertEqual(
+            snap["clients"]["192.0.2.1"], {"requests": h.BURST + 1, "dropped": 3, "last": NOW}
+        )
         self.assertEqual((snap["requests"], snap["dropped"], snap["run"]), (h.BURST + 2, 3, "run"))
 
     def test_interval_as_a_power_of_two(self) -> None:
@@ -168,11 +190,21 @@ class Log(unittest.TestCase):
 
 
 class Server(unittest.TestCase):
-    def serve(self, c: h.Clock, networks: str = "127.0.0.0/8", slots: int = h.MAX_CONNECTIONS,
-              blocked: h.Blocked | None = None) -> tuple[int, h.Log]:
+    def serve(
+        self,
+        c: h.Clock,
+        networks: str = "127.0.0.0/8",
+        slots: int = h.MAX_CONNECTIONS,
+        blocked: h.Blocked | None = None,
+    ) -> tuple[int, h.Log]:
         log = h.Log()
-        server = h.Server(("127.0.0.1", 0), h.handler(c, log), [ipaddress.ip_network(networks)], slots,
-                          blocked=blocked or h.Blocked(Path("/nonexistent/blocked.json")))
+        server = h.Server(
+            ("127.0.0.1", 0),
+            h.handler(c, log),
+            [ipaddress.ip_network(networks)],
+            slots,
+            blocked=blocked or h.Blocked(Path("/nonexistent/blocked.json")),
+        )
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -191,7 +223,10 @@ class Server(unittest.TestCase):
         for path in ("/", "/time"):
             answer = self.ask(port, path=path)
             self.assertEqual(answer.status, 200)
-            self.assertEqual(email.utils.parsedate_to_datetime(answer.getheader("Date")).timestamp(), 1_800_000_000)
+            self.assertEqual(
+                email.utils.parsedate_to_datetime(answer.getheader("Date")).timestamp(),
+                1_800_000_000,
+            )
             self.assertEqual(json.loads(answer.body)["time"], NOW + 0.5)
             self.assertEqual(answer.getheader("Content-Type"), "application/json")
             self.assertEqual(answer.getheader("Cache-Control"), "no-store")
@@ -262,15 +297,23 @@ def one_round(module, seconds: float):
             sleep(wait)
             return
         raise Stop
+
     return mock.patch.object(module.time, "sleep", pause)
 
 
 class Chrony(unittest.TestCase):
     def test_tracking_from_chronyc(self) -> None:
-        with mock.patch.dict(os.environ, {"PATH": f"{TESTS / 'stubs'}:{os.environ['PATH']}",
-                                          "TRACKING": str(TESTS / "fixtures/tracking.csv")}):
+        with mock.patch.dict(
+            os.environ,
+            {
+                "PATH": f"{TESTS / 'stubs'}:{os.environ['PATH']}",
+                "TRACKING": str(TESTS / "fixtures/tracking.csv"),
+            },
+        ):
             tracking = h.read_tracking()
-        self.assertEqual((tracking["refid"], tracking["stratum"], tracking["leap"]), ("C035676C", 2, "Normal"))
+        self.assertEqual(
+            (tracking["refid"], tracking["stratum"], tracking["leap"]), ("C035676C", 2, "Normal")
+        )
         self.assertIsInstance(tracking["correction"], float)
 
     def test_time_again_once_chronyc_answers(self) -> None:
@@ -281,6 +324,7 @@ class Chrony(unittest.TestCase):
             if isinstance(answer, Exception):
                 raise answer
             return answer
+
         c = h.Clock(read=read, clock=lambda: NOW, monotonic=Ticks())
         with self.assertLogs("time_http", "INFO") as logs:
             c.refresh()
@@ -325,9 +369,12 @@ class ClientLog(unittest.TestCase):
         def write_once() -> None:
             with one_round(h, h.WRITE_EVERY), self.assertRaises(Stop):
                 h.writer(log, "run", path)
+
         # A new run is written at once, so the page sees its counters start at zero
         write_once()
-        self.assertEqual(json.loads(path.read_text()), {"run": "run", "requests": 0, "dropped": 0, "clients": {}})
+        self.assertEqual(
+            json.loads(path.read_text()), {"run": "run", "requests": 0, "dropped": 0, "clients": {}}
+        )
         path.unlink()
         write_once()
         self.assertFalse(path.exists())
@@ -353,8 +400,10 @@ class ClientLog(unittest.TestCase):
         self.assertNotIn("not an address", blocked)
 
     def test_log_level_from_the_option(self) -> None:
-        self.assertEqual([h.log_level(n) for n in ("debug", "info", "warning", "error", None)],
-                         [logging.DEBUG, logging.INFO, logging.WARNING, logging.ERROR, logging.INFO])
+        self.assertEqual(
+            [h.log_level(n) for n in ("debug", "info", "warning", "error", None)],
+            [logging.DEBUG, logging.INFO, logging.WARNING, logging.ERROR, logging.INFO],
+        )
 
 
 class Answers(Server):
@@ -396,14 +445,23 @@ class Main(unittest.TestCase):
         def terminate() -> None:
             up.wait(5)
             os.kill(os.getpid(), signal.SIGTERM)
+
         started = []
         self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
-        with mock.patch.multiple(h, PORT=0, CLIENTS=clients, ALLOWED=allowed, Server=Server,
-                                 writer=lambda *args: started.append("writer")), \
-                mock.patch.object(h.Clock, "run", lambda *args: started.append("clock")), \
-                mock.patch.object(h.logging, "basicConfig") as config, \
-                mock.patch.dict(os.environ, {"LOG_LEVEL": "debug"}), \
-                self.assertLogs("time_http", "INFO") as logs:
+        with (
+            mock.patch.multiple(
+                h,
+                PORT=0,
+                CLIENTS=clients,
+                ALLOWED=allowed,
+                Server=Server,
+                writer=lambda *args: started.append("writer"),
+            ),
+            mock.patch.object(h.Clock, "run", lambda *args: started.append("clock")),
+            mock.patch.object(h.logging, "basicConfig") as config,
+            mock.patch.dict(os.environ, {"LOG_LEVEL": "debug"}),
+            self.assertLogs("time_http", "INFO") as logs,
+        ):
             threading.Thread(target=terminate, daemon=True).start()
             with self.assertRaises(SystemExit):
                 h.main()

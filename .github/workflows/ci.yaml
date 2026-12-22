@@ -46,7 +46,9 @@ jobs:
       - name: Install the test tools
         run: pip install -r requirements_test.txt
       - name: Python
-        run: ruff check time_server/rootfs/usr/local/lib tests
+        run: |
+          ruff check .
+          ruff format --check .
       - name: Coverage
         # The tests of the page and the HTTP time service outside the image,
         # against the stubs in tests/stubs; only the app's Python code counts

@@ -1,2 +1,16 @@
+# target-version: the Python of the app's image
+target-version = "py314"
+line-length = 100
+
 [lint]
-select = ["F", "E9", "B", "UP"]
+select = ["F", "E9", "B", "UP", "I", "ASYNC", "SIM", "RUF"]
+ignore = ["RUF012"]
+# Texts of the page and the documents use the dash and the minus sign on purpose
+allowed-confusables = ["–", "−"]
+
+[lint.isort]
+force-sort-within-sections = true
+known-first-party = ["chrony_web", "time_http"]
+combine-as-imports = true
+split-on-trailing-comma = false
+section-order = ["future", "standard-library", "third-party", "first-party", "local-folder"]

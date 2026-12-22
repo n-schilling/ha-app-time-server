@@ -40,10 +40,12 @@ import contextlib
 import functools
 import hashlib
 import html
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
 import logging
 import os
+from pathlib import Path
 import queue
 import signal
 import socket
@@ -54,13 +56,11 @@ import tempfile
 import threading
 import time
 import unicodedata
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from urllib.parse import parse_qs
 
 LOGGER = logging.getLogger("chrony_web")
 
-PORT = 8099              # the Supervisor's default ingress port
+PORT = 8099  # the Supervisor's default ingress port
 # The Supervisor's ingress proxy; nothing else may talk to the page
 INGRESS_PEER = "172.30.32.2"
 APP_NAME = "Time Server"
@@ -70,14 +70,14 @@ HTTP_LOG = Path("/run/time-http/clients.json")  # written by the HTTP time servi
 # The blocked addresses, read by the HTTP time service; chronyd learns them by chronyc
 BLOCKED = Path("/run/chrony-web/blocked.json")
 ALLOWED = Path("/run/time-http/allowed")  # the networks chrony serves, written by init-chrony
-BLOCK_MAX = 256          # addresses blocked at most
+BLOCK_MAX = 256  # addresses blocked at most
 PIDFILE = Path("/run/chrony/chronyd.pid")
 COUNTERS = ("requests", "dropped")
-POLL = 15                # seconds between two reads of chronyc
-REFRESH = 30             # seconds between two page updates in the browser
-MEASURE_EVERY = 60       # seconds between two measurements of the browser's clock
-SAMPLES = 8              # round trips per measurement; the shortest counts
-SAVE_EVERY = 300         # at most one write of the client store per 5 minutes
+POLL = 15  # seconds between two reads of chronyc
+REFRESH = 30  # seconds between two page updates in the browser
+MEASURE_EVERY = 60  # seconds between two measurements of the browser's clock
+SAMPLES = 8  # round trips per measurement; the shortest counts
+SAVE_EVERY = 300  # at most one write of the client store per 5 minutes
 FORGET_AFTER = 30 * 86400
 # Only clients that asked within this time count for Requests missing, so a
 # device taken away, also one with a name, stops holding it on after a week
@@ -85,21 +85,21 @@ RECENT = 7 * 86400
 # Clients kept at most: whoever reaches port 123 can make chrony see new
 # addresses, so the store, the page and the name lookups stay bounded
 MAX_CLIENTS = 1000
-NAME_TTL = 3600          # reverse DNS answers, also missing ones, are kept an hour
+NAME_TTL = 3600  # reverse DNS answers, also missing ones, are kept an hour
 NAMES_MAX = 2 * MAX_CLIENTS + 64  # answers kept at most
-LOOKUPS_MAX = 256        # addresses waiting for a reverse DNS answer at most
-WARN_EVERY = 3600        # one warning per hour about a full client list
+LOOKUPS_MAX = 256  # addresses waiting for a reverse DNS answer at most
+WARN_EVERY = 3600  # one warning per hour about a full client list
 # Clients poll irregularly: active while the last request is less than three
 # intervals and an hour ago
 GRACE = 3600
-DEFAULT_INTERVAL = 10    # log2 seconds; chrony knows no interval before a second request
-NAME_MAX = 40            # characters of a name given on the page
-NOTE_MAX = 120           # characters of a note
-BODY_MAX = 4096          # bytes of a change sent by the page
+DEFAULT_INTERVAL = 10  # log2 seconds; chrony knows no interval before a second request
+NAME_MAX = 40  # characters of a name given on the page
+NOTE_MAX = 120  # characters of a note
+BODY_MAX = 4096  # bytes of a change sent by the page
 # Characters that do not belong in a line of plain text: controls, and the
 # bidirectional overrides that could make a name read differently
 BIDI = set("‪‫‬‭‮⁦⁧⁨⁩")
-NEVER = 4294967295       # chrony's placeholder for "never"
+NEVER = 4294967295  # chrony's placeholder for "never"
 LOCAL_CLOCK = "7F7F0101"  # chrony's own clock (serve_when_offline)
 LOCALHOST = ("127.0.0.1", "::1")
 # The look all the apps' pages share: /usr/local/share/ha-app/ha.css in the
@@ -114,69 +114,192 @@ FRAME_SCRIPT_FILE = STYLESHEET.with_name("ha-frame.js")
 
 TEXT = {
     "en": {
-        "title": APP_NAME, "menu": "Menu", "settings": "Settings", "refresh": "Refresh", "as_of": "As of {}", "status": "Status", "accuracy": "Accuracy", "synced": "Synchronized with {}",
-        "unsynced": "Not synchronized", "local": "Serving its own clock, no upstream source",
-        "leap": "Leap status: {}", "reference": "Reference source", "stratum": "Stratum",
-        "offset": "System offset", "rms": "RMS offset", "frequency": "Frequency", "skew": "Skew",
-        "root_delay": "Root delay", "root_dispersion": "Root dispersion", "last_sync": "Last upstream sync",
-        "update_interval": "Update interval", "requests": "NTP requests", "dropped": "Dropped",
-        "since_start": "{} since app start", "since": "since {}", "sources": "Upstream sources", "source": "Server",
-        "state": "State", "poll": "every", "reach": "Reach", "last_rx": "Last reply", "sample": "Offset",
-        "no_sources": "No upstream source.", "clients": "Clients", "name": "Name", "address": "Address",
-        "interval": "Interval", "last_seen": "Last request", "first_seen": "First seen",
-        "all": "All", "active": "Active", "inactive": "Inactive", "search": "Search",
-        "no_clients": "No client has asked for the time yet.", "no_match": "No client matches.",
-        "ago": "{} ago", "unknown": "–",
+        "title": APP_NAME,
+        "menu": "Menu",
+        "settings": "Settings",
+        "refresh": "Refresh",
+        "as_of": "As of {}",
+        "status": "Status",
+        "accuracy": "Accuracy",
+        "synced": "Synchronized with {}",
+        "unsynced": "Not synchronized",
+        "local": "Serving its own clock, no upstream source",
+        "leap": "Leap status: {}",
+        "reference": "Reference source",
+        "stratum": "Stratum",
+        "offset": "System offset",
+        "rms": "RMS offset",
+        "frequency": "Frequency",
+        "skew": "Skew",
+        "root_delay": "Root delay",
+        "root_dispersion": "Root dispersion",
+        "last_sync": "Last upstream sync",
+        "update_interval": "Update interval",
+        "requests": "NTP requests",
+        "dropped": "Dropped",
+        "since_start": "{} since app start",
+        "since": "since {}",
+        "sources": "Upstream sources",
+        "source": "Server",
+        "state": "State",
+        "poll": "every",
+        "reach": "Reach",
+        "last_rx": "Last reply",
+        "sample": "Offset",
+        "no_sources": "No upstream source.",
+        "clients": "Clients",
+        "name": "Name",
+        "address": "Address",
+        "interval": "Interval",
+        "last_seen": "Last request",
+        "first_seen": "First seen",
+        "all": "All",
+        "active": "Active",
+        "inactive": "Inactive",
+        "search": "Search",
+        "no_clients": "No client has asked for the time yet.",
+        "no_match": "No client matches.",
+        "ago": "{} ago",
+        "unknown": "–",
         "active_info": "Active means the last request is less than three of the client's intervals and {} ago.",
         "counted": "Requests and drops count since first seen, at the earliest since {}.",
-        "missing": "No client asks any more, last request {}", "expected": "expected every {}",
-        "edit": "Edit", "edit_title": "Edit client", "alias": "Name", "note": "Note", "save": "Save",
-        "cancel": "Cancel", "forget": "Forget",
+        "missing": "No client asks any more, last request {}",
+        "expected": "expected every {}",
+        "edit": "Edit",
+        "edit_title": "Edit client",
+        "alias": "Name",
+        "note": "Note",
+        "save": "Save",
+        "cancel": "Cancel",
+        "forget": "Forget",
         "forget_confirm": "Forget this client? It is listed again with its next request, counted from then on.",
         "save_failed": "Could not save.",
-        "chrony_down": "chronyc does not answer.", "loading": "Reading chrony …",
-        "days": "d", "hours": "h", "minutes": "min", "seconds": "s",
-        "states": {"*": "selected", "+": "combined", "-": "not combined", "?": "unreachable",
-                   "x": "falseticker", "~": "too variable"},
-        "overview": "Overview", "upstream": "Upstream", "clients_summary": "{} active, {} inactive",
-        "http_requests": "HTTP requests", "all_requests": "Requests", "protocol": "Protocol",
-        "now": "Current time", "device_clock": "This device's clock", "ahead": "{} ahead", "behind": "{} behind",
-        "in_step": "in step", "measured": "measured through Home Assistant to ± {}", "measuring": "Measuring …",
+        "chrony_down": "chronyc does not answer.",
+        "loading": "Reading chrony …",
+        "days": "d",
+        "hours": "h",
+        "minutes": "min",
+        "seconds": "s",
+        "states": {
+            "*": "selected",
+            "+": "combined",
+            "-": "not combined",
+            "?": "unreachable",
+            "x": "falseticker",
+            "~": "too variable",
+        },
+        "overview": "Overview",
+        "upstream": "Upstream",
+        "clients_summary": "{} active, {} inactive",
+        "http_requests": "HTTP requests",
+        "all_requests": "Requests",
+        "protocol": "Protocol",
+        "now": "Current time",
+        "device_clock": "This device's clock",
+        "ahead": "{} ahead",
+        "behind": "{} behind",
+        "in_step": "in step",
+        "measured": "measured through Home Assistant to ± {}",
+        "measuring": "Measuring …",
         "no_time": "chrony hands out no time right now.",
-        "block": "Block", "unblock": "Unblock", "blocked": "Blocked",
+        "block": "Block",
+        "unblock": "Unblock",
+        "blocked": "Blocked",
         "block_confirm": "Block this client? It gets no time any more, over NTP and HTTP, until you unblock it.",
         "blocked_note": "Blocked: gets no time",
     },
     "de": {
-        "title": APP_NAME, "menu": "Menü", "settings": "Einstellungen", "refresh": "Aktualisieren", "as_of": "Stand {}", "status": "Status", "accuracy": "Genauigkeit", "synced": "Synchron mit {}",
-        "unsynced": "Nicht synchronisiert", "local": "Verteilt die eigene Uhr, keine Upstream-Quelle",
-        "leap": "Schaltsekunden-Status: {}", "reference": "Referenzquelle", "stratum": "Stratum",
-        "offset": "Systemabweichung", "rms": "RMS-Abweichung", "frequency": "Frequenz", "skew": "Streuung",
-        "root_delay": "Root Delay", "root_dispersion": "Root Dispersion", "last_sync": "Letzter Abgleich",
-        "update_interval": "Abgleich-Intervall", "requests": "NTP-Anfragen", "dropped": "Verworfen",
-        "since_start": "{} seit App-Start", "since": "seit {}", "sources": "Upstream-Quellen", "source": "Server",
-        "state": "Zustand", "poll": "alle", "reach": "Erreichbar", "last_rx": "Letzte Antwort",
-        "sample": "Abweichung", "no_sources": "Keine Upstream-Quelle.", "clients": "Clients",
-        "name": "Name", "address": "Adresse", "interval": "Intervall", "last_seen": "Letzte Anfrage",
-        "first_seen": "Zuerst gesehen", "all": "Alle", "active": "Aktiv", "inactive": "Inaktiv",
-        "search": "Suchen", "no_clients": "Noch kein Client hat nach der Zeit gefragt.",
-        "no_match": "Kein Client passt.", "ago": "vor {}", "unknown": "–",
+        "title": APP_NAME,
+        "menu": "Menü",
+        "settings": "Einstellungen",
+        "refresh": "Aktualisieren",
+        "as_of": "Stand {}",
+        "status": "Status",
+        "accuracy": "Genauigkeit",
+        "synced": "Synchron mit {}",
+        "unsynced": "Nicht synchronisiert",
+        "local": "Verteilt die eigene Uhr, keine Upstream-Quelle",
+        "leap": "Schaltsekunden-Status: {}",
+        "reference": "Referenzquelle",
+        "stratum": "Stratum",
+        "offset": "Systemabweichung",
+        "rms": "RMS-Abweichung",
+        "frequency": "Frequenz",
+        "skew": "Streuung",
+        "root_delay": "Root Delay",
+        "root_dispersion": "Root Dispersion",
+        "last_sync": "Letzter Abgleich",
+        "update_interval": "Abgleich-Intervall",
+        "requests": "NTP-Anfragen",
+        "dropped": "Verworfen",
+        "since_start": "{} seit App-Start",
+        "since": "seit {}",
+        "sources": "Upstream-Quellen",
+        "source": "Server",
+        "state": "Zustand",
+        "poll": "alle",
+        "reach": "Erreichbar",
+        "last_rx": "Letzte Antwort",
+        "sample": "Abweichung",
+        "no_sources": "Keine Upstream-Quelle.",
+        "clients": "Clients",
+        "name": "Name",
+        "address": "Adresse",
+        "interval": "Intervall",
+        "last_seen": "Letzte Anfrage",
+        "first_seen": "Zuerst gesehen",
+        "all": "Alle",
+        "active": "Aktiv",
+        "inactive": "Inaktiv",
+        "search": "Suchen",
+        "no_clients": "Noch kein Client hat nach der Zeit gefragt.",
+        "no_match": "Kein Client passt.",
+        "ago": "vor {}",
+        "unknown": "–",
         "active_info": "Aktiv heißt: Die letzte Anfrage liegt weniger als drei Intervalle des Clients und {} zurück.",
         "counted": "Anfragen und Verworfen zählen seit „Zuerst gesehen“, frühestens seit {}.",
-        "missing": "Kein Client fragt mehr an, letzte Anfrage {}", "expected": "erwartet alle {}",
-        "edit": "Bearbeiten", "edit_title": "Client bearbeiten", "alias": "Name", "note": "Notiz",
-        "save": "Speichern", "cancel": "Abbrechen", "forget": "Vergessen",
+        "missing": "Kein Client fragt mehr an, letzte Anfrage {}",
+        "expected": "erwartet alle {}",
+        "edit": "Bearbeiten",
+        "edit_title": "Client bearbeiten",
+        "alias": "Name",
+        "note": "Notiz",
+        "save": "Speichern",
+        "cancel": "Abbrechen",
+        "forget": "Vergessen",
         "forget_confirm": "Diesen Client vergessen? Mit seiner nächsten Anfrage erscheint er wieder und zählt ab dann neu.",
         "save_failed": "Speichern fehlgeschlagen.",
-        "chrony_down": "chronyc antwortet nicht.", "loading": "Chrony wird gelesen …", "days": "d", "hours": "h", "minutes": "min", "seconds": "s",
-        "states": {"*": "ausgewählt", "+": "kombiniert", "-": "nicht kombiniert", "?": "nicht erreichbar",
-                   "x": "falsche Zeit", "~": "zu schwankend"},
-        "overview": "Übersicht", "upstream": "Upstream", "clients_summary": "{} aktiv, {} inaktiv",
-        "http_requests": "HTTP-Anfragen", "all_requests": "Anfragen", "protocol": "Protokoll",
-        "now": "Aktuelle Zeit", "device_clock": "Uhr dieses Geräts", "ahead": "geht {} vor", "behind": "geht {} nach",
-        "in_step": "geht genau", "measured": "über Home Assistant gemessen auf ± {}", "measuring": "Wird gemessen …",
+        "chrony_down": "chronyc antwortet nicht.",
+        "loading": "Chrony wird gelesen …",
+        "days": "d",
+        "hours": "h",
+        "minutes": "min",
+        "seconds": "s",
+        "states": {
+            "*": "ausgewählt",
+            "+": "kombiniert",
+            "-": "nicht kombiniert",
+            "?": "nicht erreichbar",
+            "x": "falsche Zeit",
+            "~": "zu schwankend",
+        },
+        "overview": "Übersicht",
+        "upstream": "Upstream",
+        "clients_summary": "{} aktiv, {} inaktiv",
+        "http_requests": "HTTP-Anfragen",
+        "all_requests": "Anfragen",
+        "protocol": "Protokoll",
+        "now": "Aktuelle Zeit",
+        "device_clock": "Uhr dieses Geräts",
+        "ahead": "geht {} vor",
+        "behind": "geht {} nach",
+        "in_step": "geht genau",
+        "measured": "über Home Assistant gemessen auf ± {}",
+        "measuring": "Wird gemessen …",
         "no_time": "chrony gibt gerade keine Zeit aus.",
-        "block": "Blockieren", "unblock": "Freigeben", "blocked": "Blockiert",
+        "block": "Blockieren",
+        "unblock": "Freigeben",
+        "blocked": "Blockiert",
         "block_confirm": "Diesen Client blockieren? Er bekommt keine Zeit mehr, weder per NTP noch per HTTP, bis du ihn freigibst.",
         "blocked_note": "Blockiert: bekommt keine Zeit",
     },
@@ -199,7 +322,9 @@ ICONS = {
 
 
 def icon(name: str, cls: str = "") -> str:
-    return f'<svg class="{cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="{ICONS[name]}"/></svg>'
+    return (
+        f'<svg class="{cls}" viewBox="0 0 24 24" aria-hidden="true"><path d="{ICONS[name]}"/></svg>'
+    )
 
 
 @functools.cache
@@ -248,14 +373,33 @@ a.state > svg.go { margin-left: auto; color: var(--secondary-text-color); }
 
 # Takes Home Assistant's theme from the page around the ingress frame (same
 # origin) and follows it; sorts and filters the clients; refreshes the page
-THEME_VARS = ("primary-background-color", "secondary-background-color", "card-background-color",
-              "primary-text-color", "secondary-text-color", "divider-color", "primary-color", "success-color",
-              "warning-color", "error-color", "disabled-text-color", "sidebar-background-color",
-              "sidebar-text-color", "sidebar-icon-color", "app-header-border-bottom", "ha-card-border-radius",
-              "ha-card-border-width", "ha-card-border-color", "ha-card-box-shadow", "ha-font-family-body",
-              "text-primary-color", "info-color",
-              "header-height")
-SCRIPT = """(() => {
+THEME_VARS = (
+    "primary-background-color",
+    "secondary-background-color",
+    "card-background-color",
+    "primary-text-color",
+    "secondary-text-color",
+    "divider-color",
+    "primary-color",
+    "success-color",
+    "warning-color",
+    "error-color",
+    "disabled-text-color",
+    "sidebar-background-color",
+    "sidebar-text-color",
+    "sidebar-icon-color",
+    "app-header-border-bottom",
+    "ha-card-border-radius",
+    "ha-card-border-width",
+    "ha-card-border-color",
+    "ha-card-box-shadow",
+    "ha-font-family-body",
+    "text-primary-color",
+    "info-color",
+    "header-height",
+)
+SCRIPT = (
+    """(() => {
   try {
     const outer = window.parent.document.documentElement;
     if (outer !== document.documentElement) {
@@ -475,8 +619,11 @@ SCRIPT = """(() => {
   document.addEventListener("DOMContentLoaded", measure);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) measure(); });
   setInterval(measure, MEASURE_EVERY * 1000);
-})();""".replace("NAMES", json.dumps(THEME_VARS)).replace("REFRESH", str(REFRESH)).replace(
-    "MEASURE_EVERY", str(MEASURE_EVERY)).replace("SAMPLES", str(SAMPLES))
+})();""".replace("NAMES", json.dumps(THEME_VARS))
+    .replace("REFRESH", str(REFRESH))
+    .replace("MEASURE_EVERY", str(MEASURE_EVERY))
+    .replace("SAMPLES", str(SAMPLES))
+)
 
 
 def shared_script() -> str:
@@ -498,8 +645,8 @@ SCRIPT = shared_script() + SCRIPT
 SCRIPT_HASH = "sha256-" + base64.b64encode(hashlib.sha256(SCRIPT.encode()).digest()).decode()
 SECURITY_HEADERS = {
     "Content-Security-Policy": f"default-src 'none'; script-src '{SCRIPT_HASH}'; style-src 'unsafe-inline'; "
-                               "img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; "
-                               "frame-ancestors 'self'",
+    "img-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; "
+    "frame-ancestors 'self'",
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "same-origin",
 }
@@ -508,7 +655,9 @@ SECURITY_HEADERS = {
 # --- chronyc ----------------------------------------------------------------------
 def chronyc(*args: str) -> list[list[str]]:
     """The CSV lines of `chronyc -n -c <args>`, split into fields."""
-    out = subprocess.run(["chronyc", "-n", "-c", *args], capture_output=True, text=True, timeout=10, check=True)
+    out = subprocess.run(
+        ["chronyc", "-n", "-c", *args], capture_output=True, text=True, timeout=10, check=True
+    )
     return [line.split(",") for line in out.stdout.splitlines() if line.strip()]
 
 
@@ -526,7 +675,7 @@ def chrony_run() -> str | None:
         pid = PIDFILE.read_text().strip()
         start = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
         boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-    except (OSError, IndexError):
+    except OSError, IndexError:
         return None
     return f"{boot}:{pid}:{start}"
 
@@ -535,29 +684,64 @@ def read_chrony() -> dict:
     """chrony's tracking, sources, server statistics and clients as plain values."""
     t = chronyc("tracking")[0]
     tracking = {
-        "refid": t[0], "refname": t[1], "stratum": int(t[2]), "reftime": number(t[3]),
-        "offset": number(t[4]), "rms": number(t[6]), "frequency": number(t[7]), "skew": number(t[9]),
-        "root_delay": number(t[10]), "root_dispersion": number(t[11]), "update_interval": number(t[12]),
+        "refid": t[0],
+        "refname": t[1],
+        "stratum": int(t[2]),
+        "reftime": number(t[3]),
+        "offset": number(t[4]),
+        "rms": number(t[6]),
+        "frequency": number(t[7]),
+        "skew": number(t[9]),
+        "root_delay": number(t[10]),
+        "root_dispersion": number(t[11]),
+        "update_interval": number(t[12]),
         "leap": t[13],
     }
-    sources = [{"mode": s[0], "state": s[1], "name": s[2], "stratum": int(s[3]), "poll": int(s[4]),
-                "reach": int(s[5], 8), "last_rx": None if int(s[6]) >= NEVER else int(s[6]), "offset": number(s[7]), "error": number(s[9])}
-               for s in chronyc("sources")]
+    sources = [
+        {
+            "mode": s[0],
+            "state": s[1],
+            "name": s[2],
+            "stratum": int(s[3]),
+            "poll": int(s[4]),
+            "reach": int(s[5], 8),
+            "last_rx": None if int(s[6]) >= NEVER else int(s[6]),
+            "offset": number(s[7]),
+            "error": number(s[9]),
+        }
+        for s in chronyc("sources")
+    ]
     stats = chronyc("serverstats")[0]
     clients = []
     for c in chronyc("clients"):
         if c[0] in LOCALHOST:
             continue
-        clients.append({"ip": c[0], "requests": int(c[1]), "dropped": int(c[2]),
-                        "interval": None if c[3] in ("-", "127") else int(c[3]),
-                        "last": None if int(c[5]) >= NEVER else int(c[5])})
-    return {"tracking": tracking, "sources": sources, "requests": int(stats[0]), "dropped": int(stats[1]),
-            "clients": clients, "run": chrony_run()}
+        clients.append(
+            {
+                "ip": c[0],
+                "requests": int(c[1]),
+                "dropped": int(c[2]),
+                "interval": None if c[3] in ("-", "127") else int(c[3]),
+                "last": None if int(c[5]) >= NEVER else int(c[5]),
+            }
+        )
+    return {
+        "tracking": tracking,
+        "sources": sources,
+        "requests": int(stats[0]),
+        "dropped": int(stats[1]),
+        "clients": clients,
+        "run": chrony_run(),
+    }
 
 
 def sync_problem(tracking: dict) -> bool:
     """The same rule as the Sync problem sensor."""
-    return tracking["stratum"] >= 16 or tracking["leap"] != "Normal" or tracking["refid"] == LOCAL_CLOCK
+    return (
+        tracking["stratum"] >= 16
+        or tracking["leap"] != "Normal"
+        or tracking["refid"] == LOCAL_CLOCK
+    )
 
 
 def expected(interval: int | None) -> float:
@@ -605,18 +789,30 @@ def read_http(path: Path) -> dict | None:
     for ip, c in log["clients"].items():
         if ip in LOCALHOST:
             continue
-        clients[str(ip)] = {"requests": int(c["requests"]), "dropped": int(c["dropped"]), "last": float(c["last"]),
-                            "interval": None if c.get("interval") is None else int(c["interval"])}
-    return {"run": log.get("run"), "requests": int(log["requests"]), "dropped": int(log["dropped"]),
-            "clients": clients}
+        clients[str(ip)] = {
+            "requests": int(c["requests"]),
+            "dropped": int(c["dropped"]),
+            "last": float(c["last"]),
+            "interval": None if c.get("interval") is None else int(c["interval"]),
+        }
+    return {
+        "run": log.get("run"),
+        "requests": int(log["requests"]),
+        "dropped": int(log["dropped"]),
+        "clients": clients,
+    }
 
 
 def clean(value, limit: int) -> str:
     """A name or note as one line of plain text with single spaces."""
     if not isinstance(value, str):
         raise ValueError("text expected")
-    text = " ".join("".join(" " if unicodedata.category(ch) in ("Cc", "Cs", "Co", "Cn") or ch in BIDI else ch
-                            for ch in value).split())
+    text = " ".join(
+        "".join(
+            " " if unicodedata.category(ch) in ("Cc", "Cs", "Co", "Cn") or ch in BIDI else ch
+            for ch in value
+        ).split()
+    )
     if len(text) > limit:
         raise ValueError(f"more than {limit} characters")
     return text
@@ -672,7 +868,9 @@ class Names:
             self._waiting.discard(ip)
             if len(self._known) > NAMES_MAX:
                 # The oldest answers go first
-                for old in sorted(self._known, key=lambda k: self._known[k][0])[: len(self._known) - NAMES_MAX]:
+                for old in sorted(self._known, key=lambda k: self._known[k][0])[
+                    : len(self._known) - NAMES_MAX
+                ]:
                     del self._known[old]
 
     def _work(self) -> None:
@@ -705,8 +903,12 @@ class Clients:
         except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
             # Kept aside instead of being overwritten with the next save
             broken = path.with_name(path.name + ".broken")
-            LOGGER.warning("Cannot read %s (%s); starting with no clients, the file is kept as %s",
-                           path, err, broken.name)
+            LOGGER.warning(
+                "Cannot read %s (%s); starting with no clients, the file is kept as %s",
+                path,
+                err,
+                broken.name,
+            )
             self.data, self.totals, self.forgotten, self.forgotten_http = {}, {}, {}, {}
             try:
                 os.replace(path, broken)
@@ -734,7 +936,9 @@ class Clients:
 
     def requests_missing(self, now: float) -> bool:
         """Clients asked in the last RECENT, but none within its usual time."""
-        recent = [e for e in self.data.values() if now - e["last_seen"] < RECENT and not e.get("blocked")]
+        recent = [
+            e for e in self.data.values() if now - e["last_seen"] < RECENT and not e.get("blocked")
+        ]
         return bool(recent) and not any(self.active(e, now) for e in recent)
 
     def edit(self, ip: str, alias: str, note: str, now: float) -> bool:
@@ -761,7 +965,9 @@ class Clients:
         self.save(now)
         return True
 
-    def _take(self, ip: str, values: dict, seen: int, forgotten: dict, http: bool) -> tuple[dict, dict] | None:
+    def _take(
+        self, ip: str, values: dict, seen: int, forgotten: dict, http: bool
+    ) -> tuple[dict, dict] | None:
         """A client's entry and the part that holds the counters of one
         protocol: the entry itself for NTP, its "http" for HTTP. None while
         the client is forgotten and has not asked again over this protocol."""
@@ -774,7 +980,11 @@ class Clients:
         if entry is None:
             entry = self.data[ip] = {"first_seen": seen, "last_seen": seen, "name": ""}
         target = entry.setdefault("http", {}) if http else entry
-        if gone is not None and "requests" not in target and all(values[key] >= gone[key] for key in COUNTERS):
+        if (
+            gone is not None
+            and "requests" not in target
+            and all(values[key] >= gone[key] for key in COUNTERS)
+        ):
             # Only what came after it was forgotten counts
             for key in COUNTERS:
                 target["base_" + key] = -gone[key]
@@ -787,18 +997,30 @@ class Clients:
     @classmethod
     def requests(cls, entry: dict) -> int | None:
         """A client's requests over NTP and HTTP, None before any was counted."""
-        parts = [cls.sum(part, "requests") for part in (entry, entry.get("http") or {}) if "requests" in part]
+        parts = [
+            cls.sum(part, "requests")
+            for part in (entry, entry.get("http") or {})
+            if "requests" in part
+        ]
         return sum(parts) if parts else None
 
     @classmethod
     def dropped(cls, entry: dict) -> int | None:
-        parts = [cls.sum(part, "dropped") for part in (entry, entry.get("http") or {}) if "dropped" in part]
+        parts = [
+            cls.sum(part, "dropped")
+            for part in (entry, entry.get("http") or {})
+            if "dropped" in part
+        ]
         return sum(parts) if parts else None
 
     @staticmethod
     def protocols(entry: dict) -> list[str]:
         """The protocols a client asked over."""
-        return [name for name, part in (("NTP", entry), ("HTTP", entry.get("http") or {})) if "requests" in part]
+        return [
+            name
+            for name, part in (("NTP", entry), ("HTTP", entry.get("http") or {}))
+            if "requests" in part
+        ]
 
     def total(self, key: str) -> int:
         return self.sum(self.totals, key)
@@ -815,7 +1037,9 @@ class Clients:
         self.add(t, chrony, restarted)
         return restarted
 
-    def update(self, clients: list[dict], names: dict[str, str], now: float, restarted: bool = False) -> None:
+    def update(
+        self, clients: list[dict], names: dict[str, str], now: float, restarted: bool = False
+    ) -> None:
         live = {c["ip"] for c in clients}
         if restarted:
             # The new chronyd starts every client at zero, also those it has not heard from yet
@@ -873,8 +1097,11 @@ class Clients:
     def tidy(self, now: float) -> None:
         """Drops clients away too long and beyond the limit; saves now and then."""
         # A client with a name or note given on the page stays until it is forgotten there
-        for ip in [ip for ip, e in self.data.items()
-                   if now - e["last_seen"] > FORGET_AFTER and not self.kept(e)]:
+        for ip in [
+            ip
+            for ip, e in self.data.items()
+            if now - e["last_seen"] > FORGET_AFTER and not self.kept(e)
+        ]:
             del self.data[ip]
         self._limit(now)
         if now - self._saved >= SAVE_EVERY:
@@ -895,22 +1122,37 @@ class Clients:
         excess = len(self.data) - MAX_CLIENTS
         if excess <= 0:
             return
-        drop = sorted((ip for ip, e in self.data.items() if not self.kept(e)),
-                      key=lambda ip: ((self.requests(self.data[ip]) or 0) > 1, self.data[ip]["last_seen"]))[:excess]
+        drop = sorted(
+            (ip for ip, e in self.data.items() if not self.kept(e)),
+            key=lambda ip: ((self.requests(self.data[ip]) or 0) > 1, self.data[ip]["last_seen"]),
+        )[:excess]
         for ip in drop:
             del self.data[ip]
         if now - self._warned >= WARN_EVERY:
             self._warned = now
-            LOGGER.warning("More than %d clients; dropped %d that asked least recently. Limit who may "
-                           "take time with the option allowed_networks", MAX_CLIENTS, len(drop))
+            LOGGER.warning(
+                "More than %d clients; dropped %d that asked least recently. Limit who may "
+                "take time with the option allowed_networks",
+                MAX_CLIENTS,
+                len(drop),
+            )
 
     def save(self, now: float) -> None:
         """Writes the store whole or not at all; the caller holds the state's lock."""
         tmp = None
         try:
-            text = json.dumps({"clients": self.data, "totals": self.totals, "forgotten": self.forgotten,
-                               "forgotten_http": self.forgotten_http}, sort_keys=True)
-            fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp")
+            text = json.dumps(
+                {
+                    "clients": self.data,
+                    "totals": self.totals,
+                    "forgotten": self.forgotten,
+                    "forgotten_http": self.forgotten_http,
+                },
+                sort_keys=True,
+            )
+            fd, tmp = tempfile.mkstemp(
+                dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp"
+            )
             with os.fdopen(fd, "w") as out:
                 out.write(text)
                 out.flush()
@@ -929,9 +1171,18 @@ class Clients:
 class State:
     """The latest read of chrony, renewed in the background every POLL seconds."""
 
-    def __init__(self, clients: Clients, names: Names | None = None, read=read_chrony, clock=time.time,
-                 status: Path | None = None, http_log: Path | None = None, blocked: Path | None = None,
-                 allowed: Path | None = None, command=control) -> None:
+    def __init__(
+        self,
+        clients: Clients,
+        names: Names | None = None,
+        read=read_chrony,
+        clock=time.time,
+        status: Path | None = None,
+        http_log: Path | None = None,
+        blocked: Path | None = None,
+        allowed: Path | None = None,
+        command=control,
+    ) -> None:
         self.clients = clients
         self._blocked = blocked
         self._allowed = allowed
@@ -970,8 +1221,11 @@ class State:
             self._recovered("chronyc", "chronyc answers again")
         http = self._read_http()
         # Names known so far; new ones are looked up in the background
-        names = {c["ip"]: self.names.get(c["ip"], now) for c in (chrony or {}).get("clients", [])
-                 if c["last"] is not None}
+        names = {
+            c["ip"]: self.names.get(c["ip"], now)
+            for c in (chrony or {}).get("clients", [])
+            if c["last"] is not None
+        }
         names.update({ip: self.names.get(ip, now) for ip in (http or {}).get("clients", {})})
         if chrony is not None:
             # chronyc's CSV output has addresses only, also for the upstream servers
@@ -992,7 +1246,9 @@ class State:
             # that does not answer serves nobody either
             missing = self.clients.requests_missing(now)
         self._write_status({"at": round(now), "requests_missing": missing})
-        if chrony is not None and (chrony.get("run") is None or chrony.get("run") != self._denied_run):
+        if chrony is not None and (
+            chrony.get("run") is None or chrony.get("run") != self._denied_run
+        ):
             self._deny_all(chrony.get("run"))
 
     def _deny_all(self, run: str | None) -> None:
@@ -1042,8 +1298,11 @@ class State:
         try:
             if on:
                 self._command("deny", ip)
-            elif any(ipaddress.ip_address(ip) in n for n in read_allowed(self._allowed or ALLOWED)
-                     if n.version == ipaddress.ip_address(ip).version):
+            elif any(
+                ipaddress.ip_address(ip) in n
+                for n in read_allowed(self._allowed or ALLOWED)
+                if n.version == ipaddress.ip_address(ip).version
+            ):
                 # chronyd has no way to drop a deny: an allow for the one address
                 # undoes it, given only where the configuration serves it anyway
                 self._command("allow", ip)
@@ -1078,8 +1337,11 @@ class State:
         with self.lock:
             chrony = self.chrony
         tracking = (chrony or {}).get("tracking")
-        if tracking is None or tracking["offset"] is None or (
-                sync_problem(tracking) and tracking["refid"] != LOCAL_CLOCK):
+        if (
+            tracking is None
+            or tracking["offset"] is None
+            or (sync_problem(tracking) and tracking["refid"] != LOCAL_CLOCK)
+        ):
             return {"time": None}
         return {"time": self._clock() + tracking["offset"], "stratum": tracking["stratum"]}
 
@@ -1116,12 +1378,18 @@ class State:
         now = self._clock()
         with self.lock:
             if action == "edit":
-                done = self.clients.edit(ip, clean(body.get("name", ""), NAME_MAX),
-                                         clean(body.get("note", ""), NOTE_MAX), now)
+                done = self.clients.edit(
+                    ip,
+                    clean(body.get("name", ""), NAME_MAX),
+                    clean(body.get("note", ""), NOTE_MAX),
+                    now,
+                )
             elif action == "forget":
                 if (self.clients.data.get(ip) or {}).get("blocked"):
                     return 409
-                live = next((c for c in (self.chrony or {}).get("clients", []) if c["ip"] == ip), None)
+                live = next(
+                    (c for c in (self.chrony or {}).get("clients", []) if c["ip"] == ip), None
+                )
                 live_http = (self.http or {}).get("clients", {}).get(ip)
                 done = self.clients.forget(ip, live, now, live_http)
             else:
@@ -1193,15 +1461,16 @@ class Format:
     def when(self, epoch: float | None) -> str:
         if epoch is None:
             return self.t["unknown"]
-        return time.strftime("%d.%m.%Y %H:%M:%S" if self.lang == "de" else "%Y-%m-%d %H:%M:%S",
-                             time.localtime(epoch))
+        return time.strftime(
+            "%d.%m.%Y %H:%M:%S" if self.lang == "de" else "%Y-%m-%d %H:%M:%S", time.localtime(epoch)
+        )
 
     def day(self, epoch: float) -> str:
         return time.strftime("%d.%m.%Y" if self.lang == "de" else "%Y-%m-%d", time.localtime(epoch))
 
     def log2(self, exponent: int | None) -> str:
         """chrony's intervals are powers of two."""
-        return self.t["unknown"] if exponent is None else self.duration(2.0 ** exponent)
+        return self.t["unknown"] if exponent is None else self.duration(2.0**exponent)
 
 
 # --- The page ------------------------------------------------------------------------------
@@ -1210,7 +1479,11 @@ def esc(value) -> str:
 
 
 def kv(rows: list[tuple[str, str]]) -> str:
-    return '<table class="kv">' + "".join(f"<tr><th>{esc(k)}</th><td>{v}</td></tr>" for k, v in rows) + "</table>"
+    return (
+        '<table class="kv">'
+        + "".join(f"<tr><th>{esc(k)}</th><td>{v}</td></tr>" for k, v in rows)
+        + "</table>"
+    )
 
 
 def card(title: str | None, content: str, padded: bool = True, attrs: str = "") -> str:
@@ -1219,7 +1492,9 @@ def card(title: str | None, content: str, padded: bool = True, attrs: str = "") 
     return f'<div class="card"{attrs}>{head}{inner}</div>'
 
 
-def status_card(f: Format, chrony: dict, clients: Clients, now: float, http: dict | None = None) -> str:
+def status_card(
+    f: Format, chrony: dict, clients: Clients, now: float, http: dict | None = None
+) -> str:
     t, tr = f.t, chrony["tracking"]
     reference = tr.get("host") or tr["refname"] or tr["refid"]
     go = icon("chevron", "go")
@@ -1228,30 +1503,55 @@ def status_card(f: Format, chrony: dict, clients: Clients, now: float, http: dic
     else:
         # Before its first sync chrony reports stratum 0
         unsynced = tr["stratum"] >= 16 or tr["stratum"] == 0 or tr["leap"] == "Not synchronised"
-        reason = (t["local"] if tr["refid"] == LOCAL_CLOCK else
-                  t["unsynced"] if unsynced else t["leap"].format(tr["leap"]))
+        reason = (
+            t["local"]
+            if tr["refid"] == LOCAL_CLOCK
+            else t["unsynced"]
+            if unsynced
+            else t["leap"].format(tr["leap"])
+        )
         state = f'<a class="state bad" href="?tab=upstream">{icon("alert")}{esc(reason)}{go}</a>'
     if clients.requests_missing(now):
         last = max(e["last_seen"] for e in clients.data.values())
-        state += (f'<a class="state bad" href="?tab=clients">{icon("alert")}'
-                  f'{esc(t["missing"].format(f.ago(now - last)))}{go}</a>')
+        state += (
+            f'<a class="state bad" href="?tab=clients">{icon("alert")}'
+            f"{esc(t['missing'].format(f.ago(now - last)))}{go}</a>"
+        )
     else:
         active = sum(Clients.active(e, now) and not e.get("blocked") for e in clients.data.values())
-        state += (f'<a class="state muted" href="?tab=clients">{icon("clients")}{esc(t["clients"])}: '
-                  f'{esc(t["clients_summary"].format(active, len(clients.data) - active))}{go}</a>')
+        state += (
+            f'<a class="state muted" href="?tab=clients">{icon("clients")}{esc(t["clients"])}: '
+            f"{esc(t['clients_summary'].format(active, len(clients.data) - active))}{go}</a>"
+        )
     since = t["since"].format(f.day(clients.totals["since"]))
-    last_sync = (f'{esc(f.ago(now - tr["reftime"]))}<span class="sub">{esc(f.when(tr["reftime"]))}</span>'
-                 if tr["reftime"] else t["unknown"])
-    return card(t["status"], state + kv([
-        (t["reference"], esc(reference)),
-        (t["stratum"], esc(tr["stratum"])),
-        (t["last_sync"], last_sync),
-        (t["offset"], esc(f.ms(tr["offset"]))),
-        (t["requests"], f'{esc(f.int(clients.total("requests")))}<span class="sub">{esc(since)} · '
-                        f'{esc(t["since_start"].format(f.int(chrony["requests"])))}</span>'),
-        (t["dropped"], f'{esc(f.int(clients.total("dropped")))}<span class="sub">{esc(since)} · '
-                       f'{esc(t["since_start"].format(f.int(chrony["dropped"])))}</span>'),
-    ] + http_rows(f, clients, http)))
+    last_sync = (
+        f'{esc(f.ago(now - tr["reftime"]))}<span class="sub">{esc(f.when(tr["reftime"]))}</span>'
+        if tr["reftime"]
+        else t["unknown"]
+    )
+    return card(
+        t["status"],
+        state
+        + kv(
+            [
+                (t["reference"], esc(reference)),
+                (t["stratum"], esc(tr["stratum"])),
+                (t["last_sync"], last_sync),
+                (t["offset"], esc(f.ms(tr["offset"]))),
+                (
+                    t["requests"],
+                    f'{esc(f.int(clients.total("requests")))}<span class="sub">{esc(since)} · '
+                    f"{esc(t['since_start'].format(f.int(chrony['requests'])))}</span>",
+                ),
+                (
+                    t["dropped"],
+                    f'{esc(f.int(clients.total("dropped")))}<span class="sub">{esc(since)} · '
+                    f"{esc(t['since_start'].format(f.int(chrony['dropped'])))}</span>",
+                ),
+                *http_rows(f, clients, http),
+            ]
+        ),
+    )
 
 
 def http_rows(f: Format, clients: Clients, http: dict | None) -> list[tuple[str, str]]:
@@ -1260,10 +1560,16 @@ def http_rows(f: Format, clients: Clients, http: dict | None) -> list[tuple[str,
     if not totals or "requests" not in totals:
         return []
     since = t["since"].format(f.day(totals["since"]))
-    started = (f' · {esc(t["since_start"].format(f.int(http["requests"])))}' if http else "")
+    started = f" · {esc(t['since_start'].format(f.int(http['requests'])))}" if http else ""
     dropped = Clients.sum(totals, "dropped")
-    return [(t["http_requests"], f'{esc(f.int(Clients.sum(totals, "requests")))}<span class="sub">{esc(since)}{started}'
-                                 + (f' · {esc(t["dropped"])} {esc(f.int(dropped))}' if dropped else "") + "</span>")]
+    return [
+        (
+            t["http_requests"],
+            f'{esc(f.int(Clients.sum(totals, "requests")))}<span class="sub">{esc(since)}{started}'
+            + (f" · {esc(t['dropped'])} {esc(f.int(dropped))}" if dropped else "")
+            + "</span>",
+        )
+    ]
 
 
 def clock_card(f: Format) -> str:
@@ -1271,25 +1577,42 @@ def clock_card(f: Format) -> str:
     browser's clock against the server's several times through the ingress
     and keeps the measurement with the shortest round trip."""
     t = f.t
-    return card(t["now"], (f'<div class="clock" id="clock" data-ahead="{esc(t["ahead"])}" data-behind="{esc(t["behind"])}"'
-                           f' data-in-step="{esc(t["in_step"])}" data-measured="{esc(t["measured"])}"'
-                           f' data-no-time="{esc(t["no_time"])}" data-lang="{f.lang}">'
-                           f'<div class="time" id="clock-time">--:--:--<span class="ms">.---</span></div>'
-                           f'<div class="sub" id="clock-date"></div></div>'
-                           + kv([(t["device_clock"], f'<span id="clock-offset">{esc(t["measuring"])}</span>'
-                                                     f'<span class="sub" id="clock-error"></span>')])))
+    return card(
+        t["now"],
+        (
+            f'<div class="clock" id="clock" data-ahead="{esc(t["ahead"])}" data-behind="{esc(t["behind"])}"'
+            f' data-in-step="{esc(t["in_step"])}" data-measured="{esc(t["measured"])}"'
+            f' data-no-time="{esc(t["no_time"])}" data-lang="{f.lang}">'
+            f'<div class="time" id="clock-time">--:--:--<span class="ms">.---</span></div>'
+            f'<div class="sub" id="clock-date"></div></div>'
+            + kv(
+                [
+                    (
+                        t["device_clock"],
+                        f'<span id="clock-offset">{esc(t["measuring"])}</span>'
+                        f'<span class="sub" id="clock-error"></span>',
+                    )
+                ]
+            )
+        ),
+    )
 
 
 def accuracy_card(f: Format, chrony: dict) -> str:
     t, tr = f.t, chrony["tracking"]
-    return card(t["accuracy"], kv([
-        (t["rms"], esc(f.ms(tr["rms"]))),
-        (t["frequency"], esc(f"{f.dec(tr['frequency'] or 0, 3)} ppm")),
-        (t["skew"], esc(f"{f.dec(tr['skew'] or 0, 3)} ppm")),
-        (t["root_delay"], esc(f.ms(tr["root_delay"]))),
-        (t["root_dispersion"], esc(f.ms(tr["root_dispersion"]))),
-        (t["update_interval"], esc(f.duration(tr["update_interval"] or 0))),
-    ]))
+    return card(
+        t["accuracy"],
+        kv(
+            [
+                (t["rms"], esc(f.ms(tr["rms"]))),
+                (t["frequency"], esc(f"{f.dec(tr['frequency'] or 0, 3)} ppm")),
+                (t["skew"], esc(f"{f.dec(tr['skew'] or 0, 3)} ppm")),
+                (t["root_delay"], esc(f.ms(tr["root_delay"]))),
+                (t["root_dispersion"], esc(f.ms(tr["root_dispersion"]))),
+                (t["update_interval"], esc(f.duration(tr["update_interval"] or 0))),
+            ]
+        ),
+    )
 
 
 def sources_card(f: Format, chrony: dict) -> str:
@@ -1300,18 +1623,25 @@ def sources_card(f: Format, chrony: dict) -> str:
         cls = "ok" if s["state"] == "*" else "bad" if s["state"] in "?x~" else ""
         reach = bin(s["reach"]).count("1")
         host = s.get("host") or s["name"]
-        rows.append(f'<tr><td title="{esc(s["name"])}">{esc(host)}<span class="sub">{esc(t["stratum"])} {esc(s["stratum"])} · '
-                    f'{esc(t["poll"])} {esc(f.log2(s["poll"]))}</span></td>'
-                    f'<td class="{cls}">{esc(state)}</td>'
-                    f'<td class="n" title="{s["reach"]:03o}">{reach}/8</td>'
-                    f'<td class="n">{esc(t["unknown"] if s["last_rx"] is None else f.ago(s["last_rx"]))}</td>'
-                    f'<td class="n opt" title="± {esc(f.ms(s["error"]))}">{esc(f.ms(s["offset"]))}</td></tr>')
+        rows.append(
+            f'<tr><td title="{esc(s["name"])}">{esc(host)}<span class="sub">{esc(t["stratum"])} {esc(s["stratum"])} · '
+            f"{esc(t['poll'])} {esc(f.log2(s['poll']))}</span></td>"
+            f'<td class="{cls}">{esc(state)}</td>'
+            f'<td class="n" title="{s["reach"]:03o}">{reach}/8</td>'
+            f'<td class="n">{esc(t["unknown"] if s["last_rx"] is None else f.ago(s["last_rx"]))}</td>'
+            f'<td class="n opt" title="± {esc(f.ms(s["error"]))}">{esc(f.ms(s["offset"]))}</td></tr>'
+        )
     body = "".join(rows) or f'<tr><td colspan="5" class="muted">{esc(t["no_sources"])}</td></tr>'
-    return card(t["sources"], (
-        f'<div class="scroll"><table class="list"><thead><tr><th>{esc(t["source"])}</th><th>{esc(t["state"])}</th>'
-        f'<th class="n">{esc(t["reach"])}</th><th class="n">{esc(t["last_rx"])}</th>'
-        f'<th class="n opt">{esc(t["sample"])}</th></tr></thead>'
-        f"<tbody>{body}</tbody></table></div>"), padded=False)
+    return card(
+        t["sources"],
+        (
+            f'<div class="scroll"><table class="list"><thead><tr><th>{esc(t["source"])}</th><th>{esc(t["state"])}</th>'
+            f'<th class="n">{esc(t["reach"])}</th><th class="n">{esc(t["last_rx"])}</th>'
+            f'<th class="n opt">{esc(t["sample"])}</th></tr></thead>'
+            f"<tbody>{body}</tbody></table></div>"
+        ),
+        padded=False,
+    )
 
 
 def short_name(name: str) -> str:
@@ -1348,8 +1678,13 @@ def clients_card(f: Format, state: State, now: float) -> str:
         sub += f'<span class="sub memo" title="{esc(note)}">{esc(note)}</span>' if note else ""
         sub += f'<span class="sub blocked">{esc(t["blocked_note"])}</span>' if is_blocked else ""
         row_state = "blocked" if is_blocked else "active" if is_active else "inactive"
-        dot = esc(t["blocked"] if is_blocked else
-                  t[row_state] + " · " + t["expected"].format(f.log2(exponent)) if exponent is not None else t[row_state])
+        dot = esc(
+            t["blocked"]
+            if is_blocked
+            else t[row_state] + " · " + t["expected"].format(f.log2(exponent))
+            if exponent is not None
+            else t[row_state]
+        )
         rows.append(
             f'<tr data-name="{esc(shown.lower())}" data-text="{esc(text)}"'
             f' data-addr="{esc(ip)}" data-alias="{esc(alias)}" data-note="{esc(note)}" data-dns="{esc(short_name(name))}"'
@@ -1365,45 +1700,62 @@ def clients_card(f: Format, state: State, now: float) -> str:
             f'<td class="n">{requests}</td><td class="n opt">{dropped}</td><td class="n opt">{interval}</td>'
             f'<td class="n">{last}</td><td class="n opt">{esc(f.when(entry["first_seen"]))}</td>'
             f'<td class="act"><button class="icon-button small edit" title="{esc(t["edit"])}"'
-            f' aria-label="{esc(t["edit"])}">{icon("pencil")}</button></td></tr>')
+            f' aria-label="{esc(t["edit"])}">{icon("pencil")}</button></td></tr>'
+        )
     total = len(rows)
     empty = "" if rows else f'<tr><td colspan="9" class="muted">{esc(t["no_clients"])}</td></tr>'
-    rows.append(f'<tr class="none" hidden><td colspan="9" class="muted">{esc(t["no_match"])}</td></tr>')
-    chips = "".join(f'<button class="chip{" on" if key == "all" else ""}" data-show="{key}">{esc(t[key])} · {n}</button>'
-                    for key, n in (("all", total), ("active", active), ("inactive", total - active - blocked))
-                    + ((("blocked", blocked),) if blocked else ()))
-    toolbar = (f'<div class="toolbar">{chips}<label class="search">{icon("search")}'
-               f'<input id="q" type="search" placeholder="{esc(t["search"])}" autocomplete="off"></label></div>')
-    head = (f'<thead><tr><th></th><th data-sort="name">{esc(t["name"])}</th>'
-            f'<th data-sort="protocol">{esc(t["protocol"])}</th>'
-            f'<th class="n" data-sort="requests">{esc(t["all_requests"])}</th>'
-            f'<th class="n opt" data-sort="dropped">{esc(t["dropped"])}</th>'
-            f'<th class="n opt" data-sort="interval">{esc(t["interval"])}</th>'
-            f'<th class="n" data-sort="last">{esc(t["last_seen"])}</th>'
-            f'<th class="n opt" data-sort="first">{esc(t["first_seen"])}</th><th></th></tr></thead>')
+    rows.append(
+        f'<tr class="none" hidden><td colspan="9" class="muted">{esc(t["no_match"])}</td></tr>'
+    )
+    chips = "".join(
+        f'<button class="chip{" on" if key == "all" else ""}" data-show="{key}">{esc(t[key])} · {n}</button>'
+        for key, n in (("all", total), ("active", active), ("inactive", total - active - blocked))
+        + ((("blocked", blocked),) if blocked else ())
+    )
+    toolbar = (
+        f'<div class="toolbar">{chips}<label class="search">{icon("search")}'
+        f'<input id="q" type="search" placeholder="{esc(t["search"])}" autocomplete="off"></label></div>'
+    )
+    head = (
+        f'<thead><tr><th></th><th data-sort="name">{esc(t["name"])}</th>'
+        f'<th data-sort="protocol">{esc(t["protocol"])}</th>'
+        f'<th class="n" data-sort="requests">{esc(t["all_requests"])}</th>'
+        f'<th class="n opt" data-sort="dropped">{esc(t["dropped"])}</th>'
+        f'<th class="n opt" data-sort="interval">{esc(t["interval"])}</th>'
+        f'<th class="n" data-sort="last">{esc(t["last_seen"])}</th>'
+        f'<th class="n opt" data-sort="first">{esc(t["first_seen"])}</th><th></th></tr></thead>'
+    )
     since = state.clients.totals.get("since")
-    info = t["active_info"].format(f.duration(GRACE)) + (" " + t["counted"].format(f.day(since)) if since else "")
+    info = t["active_info"].format(f.duration(GRACE)) + (
+        " " + t["counted"].format(f.day(since)) if since else ""
+    )
     note = f'<div class="note">{esc(info)}</div>'
-    return card(t["clients"], toolbar + f'<div class="scroll"><table class="list" id="clients">{head}'
-                f'<tbody>{"".join(rows)}{empty}</tbody></table></div>' + note, padded=False)
+    return card(
+        t["clients"],
+        toolbar + f'<div class="scroll"><table class="list" id="clients">{head}'
+        f"<tbody>{''.join(rows)}{empty}</tbody></table></div>" + note,
+        padded=False,
+    )
 
 
 def edit_dialog(t: dict) -> str:
     """One dialog for every client; the script fills it from the row."""
-    return (f'<dialog id="edit" data-failed="{esc(t["save_failed"])}"><form>'
-            f'<h2>{esc(t["edit_title"])}</h2><div class="muted" id="edit-addr"></div>'
-            f'<label class="field"><span>{esc(t["alias"])}</span>'
-            f'<input id="edit-name" maxlength="{NAME_MAX}" autocomplete="off"></label>'
-            f'<label class="field"><span>{esc(t["note"])}</span>'
-            f'<textarea id="edit-note" maxlength="{NOTE_MAX}" rows="3"></textarea>'
-            f'<span class="count" id="edit-count"></span></label><div class="field-error" id="edit-error"></div>'
-            f'<div class="buttons"><button type="button" class="button danger" id="edit-forget"'
-            f' data-confirm="{esc(t["forget_confirm"])}">{esc(t["forget"])}</button>'
-            f'<button type="button" class="button danger" id="edit-block" data-block="{esc(t["block"])}"'
-            f' data-unblock="{esc(t["unblock"])}" data-confirm="{esc(t["block_confirm"])}">{esc(t["block"])}</button>'
-            f'<span class="spacer"></span>'
-            f'<button type="button" class="button" id="edit-cancel">{esc(t["cancel"])}</button>'
-            f'<button type="submit" class="button filled">{esc(t["save"])}</button></div></form></dialog>')
+    return (
+        f'<dialog id="edit" data-failed="{esc(t["save_failed"])}"><form>'
+        f'<h2>{esc(t["edit_title"])}</h2><div class="muted" id="edit-addr"></div>'
+        f'<label class="field"><span>{esc(t["alias"])}</span>'
+        f'<input id="edit-name" maxlength="{NAME_MAX}" autocomplete="off"></label>'
+        f'<label class="field"><span>{esc(t["note"])}</span>'
+        f'<textarea id="edit-note" maxlength="{NOTE_MAX}" rows="3"></textarea>'
+        f'<span class="count" id="edit-count"></span></label><div class="field-error" id="edit-error"></div>'
+        f'<div class="buttons"><button type="button" class="button danger" id="edit-forget"'
+        f' data-confirm="{esc(t["forget_confirm"])}">{esc(t["forget"])}</button>'
+        f'<button type="button" class="button danger" id="edit-block" data-block="{esc(t["block"])}"'
+        f' data-unblock="{esc(t["unblock"])}" data-confirm="{esc(t["block_confirm"])}">{esc(t["block"])}</button>'
+        f'<span class="spacer"></span>'
+        f'<button type="button" class="button" id="edit-cancel">{esc(t["cancel"])}</button>'
+        f'<button type="submit" class="button filled">{esc(t["save"])}</button></div></form></dialog>'
+    )
 
 
 # The views of the page, each a tab in the header: (id, label)
@@ -1416,14 +1768,22 @@ def tab_of(query: dict[str, list[str]]) -> str:
 
 
 def tabs(t: dict, active: str) -> str:
-    links = "".join(f'<a class="{"tab active" if tab == active else "tab"}" href="?tab={tab}"'
-                    f'{' aria-current="page"' if tab == active else ""}>{icon(tab)}<span>{esc(t[label])}</span></a>'
-                    for tab, label in TABS)
+    links = "".join(
+        f'<a class="{"tab active" if tab == active else "tab"}" href="?tab={tab}"'
+        f"{' aria-current="page"' if tab == active else ''}>{icon(tab)}<span>{esc(t[label])}</span></a>"
+        for tab, label in TABS
+    )
     return f'<nav class="tabs">{links}</nav>'
 
 
-def render(state: State, lang: str, slug: str | None, now: float | None = None, version: str | None = None,
-           tab: str = "overview") -> str:
+def render(
+    state: State,
+    lang: str,
+    slug: str | None,
+    now: float | None = None,
+    version: str | None = None,
+    tab: str = "overview",
+) -> str:
     """One view: the overview sums up, Upstream and Clients hold the details."""
     f = Format(lang)
     t = f.t
@@ -1433,8 +1793,12 @@ def render(state: State, lang: str, slug: str | None, now: float | None = None, 
         if tab == "clients":
             body = clients_card(f, state, now)
         elif chrony is None:
-            body = card(t["status"], f'<p class="muted">{esc(t["loading"])}</p>' if not state.at else
-                        f'<div class="state bad">{icon("alert")}{esc(t["chrony_down"])}</div>')
+            body = card(
+                t["status"],
+                f'<p class="muted">{esc(t["loading"])}</p>'
+                if not state.at
+                else f'<div class="state bad">{icon("alert")}{esc(t["chrony_down"])}</div>',
+            )
         elif tab == "upstream":
             body = f'<div class="cards">{sources_card(f, chrony)}{accuracy_card(f, chrony)}</div>'
         else:
@@ -1444,23 +1808,32 @@ def render(state: State, lang: str, slug: str | None, now: float | None = None, 
     # them), when the data were read (the time of the request before the first
     # read), refresh, and the settings, which are Home Assistant's own page,
     # outside the ingress frame
-    menu = (f'<a class="icon-button menu" href="" data-ha-menu role="button" title="{esc(t["menu"])}"'
-            f' aria-label="{esc(t["menu"])}">{icon("menu")}</a>')
+    menu = (
+        f'<a class="icon-button menu" href="" data-ha-menu role="button" title="{esc(t["menu"])}"'
+        f' aria-label="{esc(t["menu"])}">{icon("menu")}</a>'
+    )
     stamp = time.strftime("%H:%M:%S", time.localtime(state.at or now))
     actions = f'<span class="stamp opt">{esc(t["as_of"].format(stamp))}</span>'
-    actions += (f'<a class="icon-button" href="" id="refresh" role="button" title="{esc(t["refresh"])}"'
-                f' aria-label="{esc(t["refresh"])}">{icon("refresh")}</a>')
-    actions += (f'<a class="icon-button" href="/config/app/{esc(slug)}/config" target="_top"'
-                f' title="{esc(t["settings"])}" aria-label="{esc(t["settings"])}">{icon("settings")}</a>'
-                if slug else "")
+    actions += (
+        f'<a class="icon-button" href="" id="refresh" role="button" title="{esc(t["refresh"])}"'
+        f' aria-label="{esc(t["refresh"])}">{icon("refresh")}</a>'
+    )
+    actions += (
+        f'<a class="icon-button" href="/config/app/{esc(slug)}/config" target="_top"'
+        f' title="{esc(t["settings"])}" aria-label="{esc(t["settings"])}">{icon("settings")}</a>'
+        if slug
+        else ""
+    )
     # As on Home Assistant's own pages: name and version at the very bottom
     about = f"{APP_NAME} {version}" if version else APP_NAME
-    return (f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">'
-            '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
-            f"<title>{esc(t['title'])}</title>{stylesheet()}<script>{SCRIPT}</script></head><body>"
-            f'<header>{menu}<h1 class="name">{esc(t["title"])}</h1>{tabs(t, tab)}<div class="actions" id="actions">{actions}</div></header>'
-            # The dialog stays outside main, which the script swaps for a fresh copy
-            f'<main>{body}</main>{edit_dialog(t) if tab == "clients" else ""}<footer class="version">{esc(about)}</footer></body></html>')
+    return (
+        f'<!doctype html><html lang="{lang}"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
+        f"<title>{esc(t['title'])}</title>{stylesheet()}<script>{SCRIPT}</script></head><body>"
+        f'<header>{menu}<h1 class="name">{esc(t["title"])}</h1>{tabs(t, tab)}<div class="actions" id="actions">{actions}</div></header>'
+        # The dialog stays outside main, which the script swaps for a fresh copy
+        f'<main>{body}</main>{edit_dialog(t) if tab == "clients" else ""}<footer class="version">{esc(about)}</footer></body></html>'
+    )
 
 
 # --- The server ------------------------------------------------------------------------------
@@ -1494,7 +1867,7 @@ def handler(state: State, slug: str | None, allowed: set[str], version: str | No
                 return False
             return True
 
-        def do_GET(self) -> None:  # noqa: N802 (the standard library's name)
+        def do_GET(self) -> None:
             if self._refused():
                 return
             if self.path.split("?", 1)[0] == "/now":
@@ -1509,11 +1882,16 @@ def handler(state: State, slug: str | None, allowed: set[str], version: str | No
             # The refresh button asks for a read of chrony at once
             if "refresh=1" in self.path.partition("?")[2].split("&"):
                 state.refresh()
-            page = render(state, lang_of(self.headers.get("Cookie"), self.headers.get("Accept-Language")), slug,
-                          version=version, tab=tab_of(parse_qs(self.path.partition("?")[2])))
+            page = render(
+                state,
+                lang_of(self.headers.get("Cookie"), self.headers.get("Accept-Language")),
+                slug,
+                version=version,
+                tab=tab_of(parse_qs(self.path.partition("?")[2])),
+            )
             self._send(200, "text/html; charset=utf-8", page.encode())
 
-        def do_POST(self) -> None:  # noqa: N802
+        def do_POST(self) -> None:
             if self._refused():
                 return
             if self.path.split("?", 1)[0] != "/":
@@ -1552,17 +1930,24 @@ def handler(state: State, slug: str | None, allowed: set[str], version: str | No
 def log_level(name: str | None) -> int:
     """The app's option log_level as a level of Python's logging."""
     return {"debug": logging.DEBUG, "warning": logging.WARNING, "error": logging.ERROR}.get(
-        (name or "").lower(), logging.INFO)
+        (name or "").lower(), logging.INFO
+    )
 
 
 def main() -> None:
-    logging.basicConfig(level=log_level(os.environ.get("LOG_LEVEL")),
-                        format="[%(asctime)s] %(levelname)s: %(message)s", datefmt="%H:%M:%S", stream=sys.stdout)
+    logging.basicConfig(
+        level=log_level(os.environ.get("LOG_LEVEL")),
+        format="[%(asctime)s] %(levelname)s: %(message)s",
+        datefmt="%H:%M:%S",
+        stream=sys.stdout,
+    )
     # The app's slug, e.g. a1b2c3d4_time_server; the Supervisor names the container's host after it
     slug = os.environ.get("HOSTNAME", "").replace("-", "_") or None
     # The version from config.yaml, passed by the release workflow when it builds the image
     version = os.environ.get("APP_VERSION") or None
-    state = State(Clients(STORE), status=STATUS, http_log=HTTP_LOG, blocked=BLOCKED, allowed=ALLOWED)
+    state = State(
+        Clients(STORE), status=STATUS, http_log=HTTP_LOG, blocked=BLOCKED, allowed=ALLOWED
+    )
     threading.Thread(target=state.run, daemon=True).start()
     # s6 stops the service with TERM; leave through finally to save the store
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
