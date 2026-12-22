@@ -33,7 +33,8 @@ jobs:
         run: python3 .github/scripts/check-links.py
       - name: Shell scripts
         run: >-
-          shellcheck --shell=bash --severity=warning --external-sources
+          .github/scripts/pinned.sh shellcheck --shell=bash --severity=warning --external-sources
+          .github/scripts/*.sh
           time_server/rootfs/etc/s6-overlay/s6-rc.d/*/run
           time_server/rootfs/usr/local/lib/mqtt-device.sh
           time_server/rootfs/usr/local/bin/chrony-mqtt-kpi

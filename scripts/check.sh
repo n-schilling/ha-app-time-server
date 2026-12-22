@@ -13,7 +13,7 @@
 #
 # Needs Docker: the tests run inside the built image, as in CI, for the
 # architecture of this machine (CI builds and tests amd64 and aarch64).
-# The linters (shellcheck, ruff) come from PATH, else from a container image or uvx.
+# The linters (shellcheck, ruff) run in their pinned versions (.github/scripts/pinned.sh).
 # Only the app configuration linter (frenck/action-addon-linter) and the
 # AppArmor profile step (it needs a Linux kernel with AppArmor) run in CI alone.
 set -uo pipefail
@@ -22,14 +22,10 @@ cd "$(dirname "$0")/.." || exit 2
 readonly IMAGE=time-server:check
 readonly NET=time-server-check
 readonly BROKER=time-server-check-broker
-# ruff in the version of requirements_test.txt, which Dependabot keeps current
-RUFF_VERSION=$(sed -n 's/^ruff==//p' requirements_test.txt)
-readonly RUFF_VERSION
 # As in CI: the coverage reached, rounded down; raised with it, never lowered
 readonly COVERAGE_MIN=99
 readonly PYTHON_IMAGE=python:3.14-slim@sha256:f184ac0582d6fbb935f7398493e0e2dc0a378afb0ee0ce9fe9cf42529e419f76
 readonly PLAYWRIGHT_VERSION=1.66.1
-readonly SHELLCHECK_IMAGE=koalaman/shellcheck:v0.12.0
 readonly MOSQUITTO_IMAGE=eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
 
 no_broker=false
@@ -64,6 +60,7 @@ run() { # run <name> <command...>
 version=$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\} *$/\1/p' time_server/config.yaml)
 
 shell_scripts=(
+    .github/scripts/*.sh
     time_server/rootfs/etc/s6-overlay/s6-rc.d/*/run
     time_server/rootfs/usr/local/lib/mqtt-device.sh
     time_server/rootfs/usr/local/bin/chrony-mqtt-kpi
@@ -72,19 +69,10 @@ shell_scripts=(
     tests/test_app.sh tests/test_broker.sh tests/apparmor.sh tests/stubs/chronyc tests/stubs/mosquitto_*
 )
 shellcheck_run() {
-    if command -v shellcheck > /dev/null; then
-        shellcheck --shell=bash --severity=warning --external-sources "${shell_scripts[@]}"
-    else
-        docker run --rm -v "$PWD":/mnt:ro -w /mnt "$SHELLCHECK_IMAGE" \
-            --shell=bash --severity=warning --external-sources "${shell_scripts[@]}"
-    fi
+    .github/scripts/pinned.sh shellcheck --shell=bash --severity=warning --external-sources "${shell_scripts[@]}"
 }
 ruff_run() {
-    if command -v ruff > /dev/null && [[ "$(ruff --version)" == "ruff $RUFF_VERSION" ]]; then
-        ruff check . && ruff format --check .
-    else
-        uvx "ruff==$RUFF_VERSION" check . && uvx "ruff==$RUFF_VERSION" format --check .
-    fi
+    .github/scripts/pinned.sh ruff check . && .github/scripts/pinned.sh ruff format --check .
 }
 # Like CI on Linux (the page reads /proc), in a Python container with requirements_test.txt
 coverage_run() {
