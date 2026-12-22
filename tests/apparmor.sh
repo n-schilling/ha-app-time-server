@@ -24,6 +24,8 @@ readonly NET=time-server-apparmor-$$
 readonly APP=${NET}-app
 readonly BROKER=${NET}-broker
 readonly SUPERVISOR=${NET}-supervisor
+# Holds the socket of the Supervisor's API, as the Supervisor mounts it
+readonly API=${NET}-api
 readonly MOSQUITTO_IMAGE=eclipse-mosquitto:2.1.4-alpine@sha256:fa12172a051310efe5bcb7a6a11b77bd5faacb82cbacd7742aa758bf024fd8e4
 # The Supervisor's network, so the client below is the ingress proxy at
 # 172.30.32.2, the only peer the page answers
@@ -37,6 +39,7 @@ ok() { echo "ok: $*"; }
 cleanup() {
     docker rm -f "${APP}" "${BROKER}" "${SUPERVISOR}" > /dev/null 2>&1 || true
     docker network rm "${NET}" > /dev/null 2>&1 || true
+    docker volume rm "${API}" > /dev/null 2>&1 || true
     sudo apparmor_parser -R "${work}/broken.txt" > /dev/null 2>&1 || true
     sudo rm -rf "${work}"
 }
@@ -70,7 +73,9 @@ options() {
 
 start_app() { # start_app <profile> <data folder>
     docker run -d --name "${APP}" --network "${NET}" --ip "${APP_IP}" --hostname 0123abcd-time-server \
-        --security-opt "apparmor=$1" -e SUPERVISOR_TOKEN=test -v "${work}/$2:/data" "${IMAGE}" > /dev/null
+        --security-opt "apparmor=$1" -e SUPERVISOR_TOKEN=test \
+        -e SUPERVISOR_SOCKET=/run/supervisor/api/supervisor.sock -v "${API}:/run/supervisor/api" \
+        -v "${work}/$2:/data" "${IMAGE}" > /dev/null
 }
 
 # From outside the app, as Home Assistant's ingress proxy and as a client on
@@ -137,10 +142,12 @@ docker network inspect "${NET}" > /dev/null 2>&1 || { echo "FAILED: ${SUBNET} st
 docker run -d --name "${BROKER}" --network "${NET}" --ip 172.30.32.20 --network-alias broker \
     -v "${PWD}/tests/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro" "${MOSQUITTO_IMAGE}" > /dev/null
 # A stand-in for the Supervisor's API, for what the app asks: its options,
-# the MQTT service and the ping of the base image
+# the MQTT service and the ping of the base image. Like the real one it
+# listens on the network and on a socket that only root may open, so a service
+# that runs as its own user must not depend on the socket
 docker run -d --name "${SUPERVISOR}" --network "${NET}" --ip 172.30.32.21 --network-alias supervisor \
-    -v "${work}/options.json:/options.json:ro" --entrypoint python3 "${IMAGE}" -c '
-import http.server, json
+    -v "${work}/options.json:/options.json:ro" -v "${API}:/api" --entrypoint python3 "${IMAGE}" -c '
+import http.server, json, os, socketserver, threading
 MQTT = {"host": "broker", "port": 1883, "ssl": False, "protocol": "3.1.1", "username": "", "password": ""}
 class Api(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
@@ -160,6 +167,11 @@ class Api(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+    def log_message(self, *args):
+        pass
+os.umask(0o177)
+socket = socketserver.ThreadingUnixStreamServer("/api/supervisor.sock", Api)
+threading.Thread(target=socket.serve_forever, daemon=True).start()
 http.server.HTTPServer(("0.0.0.0", 80), Api).serve_forever()
 ' > /dev/null
 

@@ -2,6 +2,12 @@
 
 All notable changes to this app are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the app uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.2] - 2026-12-22
+
+### Fixed
+
+- The sensors *Sync problem* and *NTP requests missing* were unavailable since 3.3.1, and the log repeated "Something went wrong contacting the API" every second: the publisher, which does not run as root, asked for the MQTT broker over a socket that only root may open. The time service was not affected
+
 ## [3.3.1] - 2026-12-21
 
 ### Changed

@@ -6,5 +6,7 @@
 # keeps its cache in the publisher's own folder, created by init-chrony; it is
 # set after with-contenv, which replaces the environment, and bashio is called
 # directly, so the script's own with-contenv line does not replace it again.
+# Only root may open the socket of the Supervisor's API; without its variable
+# bashio asks over the network, with the token.
 exec /command/with-contenv /command/s6-setuidgid chronymqtt \
-    /usr/bin/env CACHE_DIR=/run/chrony-mqtt/bashio /usr/bin/bashio /usr/local/bin/chrony-mqtt-kpi
+    /usr/bin/env -u SUPERVISOR_SOCKET CACHE_DIR=/run/chrony-mqtt/bashio /usr/bin/bashio /usr/local/bin/chrony-mqtt-kpi
