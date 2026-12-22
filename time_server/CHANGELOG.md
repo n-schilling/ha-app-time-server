@@ -2,6 +2,12 @@
 
 All notable changes to this app are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the app uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.3] - 2026-12-22
+
+### Fixed
+
+- When single entries of the stored client list were damaged, the page stopped updating for good, also after a restart, and the sensor *Requests missing* turned unknown. The app now leaves out only the damaged entries, keeps every other client, writes to its log what was damaged and keeps the old file as `clients.json.broken`
+
 ## [3.3.2] - 2026-12-22
 
 ### Fixed

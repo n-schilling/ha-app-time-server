@@ -56,7 +56,7 @@ import sys
 import tempfile
 import threading
 import time
-from typing import Literal, NotRequired, Required, TypedDict
+from typing import Literal, NotRequired, Required, TypedDict, TypeGuard
 import unicodedata
 from urllib.parse import parse_qs
 
@@ -101,6 +101,10 @@ WARN_EVERY = 3600  # one warning per hour about a full client list
 # intervals and an hour ago
 GRACE = 3600
 DEFAULT_INTERVAL = 10  # log2 seconds; chrony knows no interval before a second request
+# Bounds for a store read from the disk: chrony's intervals fit a signed byte,
+# and times end with the year 9999, so no power and no date overflows
+INTERVAL_MAX = 127
+EPOCH_MAX = 253_402_300_799
 NAME_MAX = 40  # characters of a name given on the page
 NOTE_MAX = 120  # characters of a note
 BODY_MAX = 4096  # bytes of a change sent by the page
@@ -1020,6 +1024,72 @@ class Names:
             self._keep(ip, time.time(), self._resolve(ip))
 
 
+# What a store read from the disk must hold. Every version of the app wrote a
+# client with first_seen, last_seen and name; all else can be missing: a store of
+# 1.4 has nothing more, 1.5 added the totals (without run), 1.6 the counters per
+# client. Fields unknown here do no harm and stay.
+def is_int(value: object, limit: int | None = None) -> bool:
+    """A whole number, at most limit away from zero; JSON's true and false are none."""
+    return (
+        isinstance(value, int)
+        and not isinstance(value, bool)
+        and (limit is None or abs(value) <= limit)
+    )
+
+
+def is_counters(value: object) -> TypeGuard[Counters]:
+    return isinstance(value, dict) and all(is_int(value.get(key)) for key in COUNTERS)
+
+
+def is_counted(value: object) -> TypeGuard[Counted]:
+    """All four counters, as add() writes them, or none yet."""
+    if not isinstance(value, dict):
+        return False
+    keys = (*COUNTERS, *BASE.values())
+    return all(is_int(value.get(key)) for key in keys) or not any(key in value for key in keys)
+
+
+def is_part(value: object) -> TypeGuard[Part]:
+    return is_counted(value) and is_int(value.get("interval", 0), INTERVAL_MAX)
+
+
+def is_entry(value: object) -> TypeGuard[Entry]:
+    return (
+        isinstance(value, dict)
+        and is_part(value)
+        and is_part(value.get("http", {}))
+        and all(is_int(value.get(key), EPOCH_MAX) for key in ("first_seen", "last_seen"))
+        and isinstance(value.get("name"), str)
+        and all(isinstance(value.get(key, ""), str) for key in ("alias", "note"))
+        and isinstance(value.get("blocked", False), bool)
+    )
+
+
+def is_http_totals(value: object) -> TypeGuard[HttpTotals]:
+    return (
+        isinstance(value, dict)
+        and is_counted(value)
+        and is_int(value.get("since", 0), EPOCH_MAX)
+        and isinstance(value.get("run", ""), str)
+    )
+
+
+def is_totals(value: object) -> TypeGuard[Totals]:
+    if not isinstance(value, dict):
+        return False
+    # Those over HTTP always have their start, which the page shows
+    http = value.get("http", {"since": 0})
+    return is_http_totals(value) and is_http_totals(http) and "since" in http
+
+
+def is_address(text: str) -> bool:
+    try:
+        ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return True
+
+
 class Clients:
     """When each client was first and last seen, its interval, name and note,
     and the request totals, kept across restarts."""
@@ -1033,31 +1103,64 @@ class Clients:
         self.forgotten_http: dict[str, Counters] = {}
         self._saved = 0.0
         self._warned = 0.0
+        # Kept aside instead of being overwritten with the next save
+        broken = path.with_name(path.name + ".broken")
         try:
-            # The page's own file: the entries are taken as save() wrote them
-            stored = json.loads(path.read_text())
-            self.data = dict(stored["clients"])
-            totals: Totals | None = stored.get("totals")
-            if totals:
-                self.totals.update(totals)
-            self.forgotten = dict(stored.get("forgotten") or {})
-            self.forgotten_http = dict(stored.get("forgotten_http") or {})
+            damaged = self._load(json.loads(path.read_text()))
         except FileNotFoundError:
-            pass
-        except (OSError, ValueError, KeyError, TypeError, AttributeError) as err:
-            # Kept aside instead of being overwritten with the next save
-            broken = path.with_name(path.name + ".broken")
+            return
+        except (OSError, ValueError) as err:
             LOGGER.warning(
                 "Cannot read %s (%s); starting with no clients, the file is kept as %s",
                 path,
                 err,
                 broken.name,
             )
-            self.data, self.totals, self.forgotten, self.forgotten_http = {}, {}, {}, {}
-            try:
-                os.replace(path, broken)
-            except OSError as move:
-                LOGGER.warning("Cannot keep %s aside: %s", path, move)
+        else:
+            if not damaged:
+                return
+            LOGGER.warning(
+                "%s is damaged (%s); going on with the other %d clients, the file is kept as %s",
+                path,
+                ", ".join(damaged),
+                len(self.data),
+                broken.name,
+            )
+        try:
+            os.replace(path, broken)
+        except OSError as err:
+            LOGGER.warning("Cannot keep %s aside: %s", path, err)
+
+    def _load(self, stored: object) -> list[str]:
+        """Takes in a store, each entry only if it is whole; what was damaged.
+        ValueError when it is no store at all."""
+        if not isinstance(stored, dict) or not isinstance(stored.get("clients"), dict):
+            raise ValueError("no list of clients")
+        damaged: list[str] = []
+        for ip, entry in stored["clients"].items():
+            if is_address(ip) and is_entry(entry):
+                self.data[ip] = entry
+            else:
+                damaged.append(f"client {ip!r}")
+        totals = stored.get("totals") or {}
+        if is_totals(totals):
+            self.totals = totals
+        else:
+            damaged.append("totals")
+        for name, target in (
+            ("forgotten", self.forgotten),
+            ("forgotten_http", self.forgotten_http),
+        ):
+            forgotten = stored.get(name) or {}
+            if not isinstance(forgotten, dict):
+                damaged.append(name)
+                continue
+            for ip, counters in forgotten.items():
+                if is_counters(counters):
+                    target[ip] = counters
+                else:
+                    damaged.append(f"{name} {ip!r}")
+        return damaged
 
     @staticmethod
     def add(entry: Counted, values: Counters, restarted: bool) -> None:

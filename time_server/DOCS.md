@@ -174,7 +174,7 @@ The entity IDs follow the device name; adjust them if you renamed the device.
 - **A device gets no time over HTTP.** Check that a host port is set for `8080/tcp`, that the device's network is a private one or listed in `allowed_networks`, and run `scripts/query_time_server.py` from a computer in the same network. `503` means chrony is not synchronized yet.
 - **Requests missing is on although the server works.** A device you took away was the only client of the last 7 days, or all others are switched off. Forget it on the page (pencil → Forget), or the sensor turns off by itself a week after its last request.
 - **The entities are unavailable.** The app is stopped, or it lost its connection to the MQTT broker; the log tells which.
-- **The log says the client list could not be read.** The file was damaged, e.g. by a power cut; the app starts with an empty list and keeps the old file as `clients.json.broken` in its data folder.
+- **The log says the client list could not be read or is damaged.** The file was damaged, e.g. by a failing disk. If it cannot be read at all, the app starts with an empty list; if only single entries are damaged, it leaves those out, with their name, note and block, and keeps all other clients. Block such a client again after its next request. The old file stays as `clients.json.broken` in the app's data folder.
 - **More detail.** Set `log_level` to `debug`.
 
 ## Known limitations

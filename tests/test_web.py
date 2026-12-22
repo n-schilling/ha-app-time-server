@@ -30,6 +30,7 @@ os.environ.setdefault("TRACKING", str(TESTS / "fixtures/tracking.csv"))
 import chrony_web as w
 
 NOW = 1_800_000_000.0
+SEEN = round(NOW)  # as the store keeps times
 DAY = 86400
 
 
@@ -132,6 +133,146 @@ class Store(Fixture):
         with self.assertLogs("chrony_web", "WARNING"):
             self.assertEqual(w.Clients(self.path).data, {})
         self.assertTrue(self.path.with_name("clients.json.broken").exists())
+
+    # What each version wrote for a client; first_seen, last_seen and name are always there
+    CLIENT_1_4 = {"first_seen": SEEN - 9000, "last_seen": SEEN - 60, "name": "plug.lan"}
+    CLIENT_1_6 = {**CLIENT_1_4, "requests": 7, "dropped": 1, "base_requests": 3, "base_dropped": 0}
+
+    def damaged(self, store: dict) -> tuple[w.State, str]:
+        """The state after a read of chrony that knows no client, and the log."""
+        self.path.write_text(json.dumps(store))
+        status = Path(self.tmp.name) / "status.json"
+        read = lambda: {**w.read_chrony(), "clients": []}
+        with self.assertLogs("chrony_web", "WARNING") as log:
+            state = w.State(
+                w.Clients(self.path),
+                names(),
+                read=read,
+                clock=lambda: NOW,
+                status=status,
+                command=lambda *_: None,
+            )
+        state.refresh()
+        # The refresh came through: the sensors' file and the page are there
+        self.assertEqual(json.loads(status.read_text())["at"], NOW)
+        for tab in ("overview", "clients"):
+            self.assertIn("</html>", w.render(state, "en", None, NOW, tab=tab))
+        self.assertEqual(json.loads(self.path.with_name("clients.json.broken").read_text()), store)
+        return state, log.output[0]
+
+    def test_damaged_client_is_left_out(self) -> None:
+        whole = {**self.CLIENT_1_6, "alias": "Plug", "note": "Kitchen", "blocked": True}
+        without = lambda key: {k: v for k, v in self.CLIENT_1_6.items() if k != key}
+        for name, entry in {
+            "no last_seen": without("last_seen"),
+            "no first_seen": without("first_seen"),
+            "no name": without("name"),
+            "number": 5,
+            "null": None,
+            "text as time": {**self.CLIENT_1_4, "last_seen": "yesterday"},
+            "true as time": {**self.CLIENT_1_4, "last_seen": True},
+            "time beyond every date": {**self.CLIENT_1_4, "last_seen": 10**400},
+            "interval beyond every number": {**self.CLIENT_1_4, "interval": 5000},
+            "counter without its base": without("base_requests"),
+            "text as counter": {**self.CLIENT_1_6, "requests": "7"},
+            "HTTP part as number": {**self.CLIENT_1_4, "http": 5},
+            "HTTP part incomplete": {**self.CLIENT_1_4, "http": {"requests": 1}},
+            "number as note": {**self.CLIENT_1_4, "note": 5},
+            "text as block": {**self.CLIENT_1_4, "blocked": "yes"},
+        }.items():
+            with self.subTest(name):
+                state, log = self.damaged({"clients": {"192.0.2.1": entry, "192.0.2.2": whole}})
+                self.assertEqual(state.clients.data, {"192.0.2.2": whole})
+                self.assertIn("client '192.0.2.1'", log)
+                self.assertNotIn("192.0.2.2", log)
+                # Saved again at once, without the damaged entry
+                saved = json.loads(self.path.read_text())["clients"]
+                self.assertEqual(saved, {"192.0.2.2": whole})
+
+    def test_client_without_an_address_is_left_out(self) -> None:
+        store = {"clients": {"192.0.2.x": self.CLIENT_1_4, "192.0.2.2": self.CLIENT_1_4}}
+        self.assertEqual(list(self.damaged(store)[0].clients.data), ["192.0.2.2"])
+
+    def test_damaged_totals_start_again(self) -> None:
+        clients = {"192.0.2.2": self.CLIENT_1_6}
+        for totals in (
+            5,
+            {"since": "today"},
+            {"since": SEEN, "requests": 5},
+            {"since": SEEN, "run": 5},
+            {"since": SEEN, "http": 5},
+            {"http": {"requests": 1, "dropped": 0, "base_requests": 0, "base_dropped": 0}},
+        ):
+            with self.subTest(totals):
+                state, log = self.damaged({"clients": clients, "totals": totals})
+                self.assertEqual(state.clients.data, clients)
+                self.assertEqual(state.clients.totals["since"], NOW)
+                self.assertIn("totals", log)
+
+    def test_damaged_forgotten_clients_are_left_out(self) -> None:
+        whole = {"requests": 4, "dropped": 0}
+        self.path.write_text(
+            json.dumps(
+                {
+                    "clients": {"192.0.2.2": self.CLIENT_1_4},
+                    "forgotten": {"192.0.2.3": whole, "192.0.2.4": {"requests": 4}},
+                    "forgotten_http": [1],
+                }
+            )
+        )
+        with self.assertLogs("chrony_web", "WARNING") as log:
+            clients = w.Clients(self.path)
+        self.assertEqual(list(clients.data), ["192.0.2.2"])
+        self.assertEqual(clients.forgotten, {"192.0.2.3": whole})
+        self.assertEqual(clients.forgotten_http, {})
+        self.assertIn("forgotten '192.0.2.4', forgotten_http", log.output[0])
+
+    def test_stores_of_older_versions_stay_valid(self) -> None:
+        counters = {"requests": 7, "dropped": 1, "base_requests": -3, "base_dropped": 0}
+        run = "boot:1:2"
+        for version, store in {
+            "1.4": {"clients": {"192.0.2.6": self.CLIENT_1_4}},
+            "1.5": {
+                "clients": {"192.0.2.6": self.CLIENT_1_4},
+                "totals": {"since": SEEN - DAY, **counters},
+            },
+            "1.6": {
+                "clients": {"192.0.2.6": self.CLIENT_1_6, "192.0.2.9": self.CLIENT_1_4},
+                "totals": {"since": SEEN - DAY, "run": run, **counters},
+            },
+            "2.0": {
+                "clients": {
+                    "192.0.2.6": {**self.CLIENT_1_6, "interval": -2, "alias": "Plug"},
+                    "2001:db8::1": {**self.CLIENT_1_4, "note": "Kitchen"},
+                },
+                "totals": {"since": SEEN - DAY, "run": run, **counters},
+                "forgotten": {"192.0.2.7": {"requests": 4, "dropped": 0}},
+            },
+            # HTTP only, before chrony answered for the first time
+            "3.1": {
+                "clients": {
+                    "192.0.2.6": {
+                        **self.CLIENT_1_4,
+                        "name": "",
+                        "blocked": True,
+                        "http": {**counters, "interval": 10},
+                    }
+                },
+                "totals": {"http": {"since": SEEN - DAY, "run": run, **counters}},
+                "forgotten": {},
+                "forgotten_http": {"192.0.2.7": {"requests": 4, "dropped": 0}},
+            },
+        }.items():
+            with self.subTest(version):
+                self.path.write_text(json.dumps(store))
+                with self.assertNoLogs("chrony_web", "WARNING"):
+                    clients = w.Clients(self.path)
+                self.assertEqual(clients.data, store["clients"])
+                self.assertEqual(clients.totals, store.get("totals", {}))
+                self.assertEqual(clients.forgotten, store.get("forgotten", {}))
+                self.assertEqual(clients.forgotten_http, store.get("forgotten_http", {}))
+                self.assertFalse(self.path.with_name("clients.json.broken").exists())
+                self.state()
 
     def test_no_store_yet_is_no_warning(self) -> None:
         with self.assertNoLogs("chrony_web", "WARNING"):
@@ -300,10 +441,10 @@ class Totals(Fixture):
             json.dumps(
                 {
                     "clients": {
-                        "192.0.2.6": {"first_seen": NOW - 600, "last_seen": NOW - 60, "name": ""}
+                        "192.0.2.6": {"first_seen": SEEN - 600, "last_seen": SEEN - 60, "name": ""}
                     },
                     "totals": {
-                        "since": NOW - 600,
+                        "since": SEEN - 600,
                         "base_requests": 0,
                         "base_dropped": 0,
                         "requests": 30,
