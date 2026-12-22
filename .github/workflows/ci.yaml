@@ -99,6 +99,10 @@ jobs:
           docker run --rm --network none
           -v "${PWD}/tests:/tests:ro" --entrypoint python3 time-server:test
           -m unittest discover -v -s /tests -p 'test_*.py'
+      - name: Kernel log without gaps
+        # The kernel drops audit lines once more than ten come within five
+        # seconds; the test below would miss a denial among them
+        run: sudo sysctl -w kernel.printk_ratelimit=0
       - name: AppArmor profile
         # The runner's kernel enforces AppArmor like Home Assistant OS: the
         # app starts through its own init under its profile, natively on each
