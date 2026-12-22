@@ -144,9 +144,10 @@ docker run -d --name "${BROKER}" --network "${NET}" --ip 172.30.32.20 --network-
 # A stand-in for the Supervisor's API, for what the app asks: its options,
 # the MQTT service and the ping of the base image. Like the real one it
 # listens on the network and on a socket that only root may open, so a service
-# that runs as its own user must not depend on the socket
+# that runs as its own user must not depend on the socket. AppArmor checks the
+# socket by its path at the Supervisor's side, which is below /run/supervisor
 docker run -d --name "${SUPERVISOR}" --network "${NET}" --ip 172.30.32.21 --network-alias supervisor \
-    -v "${work}/options.json:/options.json:ro" -v "${API}:/api" --entrypoint python3 "${IMAGE}" -c '
+    -v "${work}/options.json:/options.json:ro" -v "${API}:/run/supervisor/supervisor" --entrypoint python3 "${IMAGE}" -c '
 import http.server, json, os, socketserver, threading
 MQTT = {"host": "broker", "port": 1883, "ssl": False, "protocol": "3.1.1", "username": "", "password": ""}
 class Api(http.server.BaseHTTPRequestHandler):
@@ -170,7 +171,7 @@ class Api(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 os.umask(0o177)
-socket = socketserver.ThreadingUnixStreamServer("/api/supervisor.sock", Api)
+socket = socketserver.ThreadingUnixStreamServer("/run/supervisor/supervisor/supervisor.sock", Api)
 threading.Thread(target=socket.serve_forever, daemon=True).start()
 http.server.HTTPServer(("0.0.0.0", 80), Api).serve_forever()
 ' > /dev/null
