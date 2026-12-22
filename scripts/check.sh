@@ -14,8 +14,8 @@
 # Needs Docker: the tests run inside the built image, as in CI, for the
 # architecture of this machine (CI builds and tests amd64 and aarch64).
 # The linters (shellcheck, ruff) come from PATH, else from a container image or uvx.
-# Only the app configuration linter (frenck/action-addon-linter) runs in CI
-# alone.
+# Only the app configuration linter (frenck/action-addon-linter) and the
+# AppArmor profile step (it needs a Linux kernel with AppArmor) run in CI alone.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 2
 
@@ -46,7 +46,7 @@ if ! docker info > /dev/null 2>&1; then
 fi
 
 failed=()
-skipped=()
+skipped=("App configuration linter (CI only)" "AppArmor profile (CI only, needs a kernel with AppArmor)")
 
 run() { # run <name> <command...>
     local name=$1
@@ -69,7 +69,7 @@ shell_scripts=(
     time_server/rootfs/usr/local/bin/chrony-mqtt-kpi
     time_server/rootfs/etc/s6-overlay/s6-rc.d/chrony/finish
     scripts/check.sh
-    tests/test_app.sh tests/test_broker.sh tests/stubs/chronyc tests/stubs/mosquitto_*
+    tests/test_app.sh tests/test_broker.sh tests/apparmor.sh tests/stubs/chronyc tests/stubs/mosquitto_*
 )
 shellcheck_run() {
     if command -v shellcheck > /dev/null; then

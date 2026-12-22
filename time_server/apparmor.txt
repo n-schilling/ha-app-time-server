@@ -6,7 +6,7 @@ abi <abi/3.0>,
 # sensor publisher read chronyc, the publisher talks to the MQTT broker.
 # s6-overlay and the setup run as root; chronyd and the page run as user
 # chrony, the HTTP time service as timehttp, the publisher as chronymqtt.
-# Tested on a real installation.
+# Tested on a real installation; CI runs the app under it (tests/apparmor.sh).
 profile time_server flags=(attach_disconnected,mediate_deleted) {
   #include <abstractions/base>
 

@@ -39,7 +39,7 @@ jobs:
           time_server/rootfs/usr/local/bin/chrony-mqtt-kpi
           time_server/rootfs/etc/s6-overlay/s6-rc.d/chrony/finish
           scripts/check.sh
-          tests/test_app.sh tests/test_broker.sh tests/stubs/chronyc tests/stubs/mosquitto_*
+          tests/test_app.sh tests/test_broker.sh tests/apparmor.sh tests/stubs/chronyc tests/stubs/mosquitto_*
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
@@ -96,6 +96,14 @@ jobs:
           docker run --rm --network none
           -v "${PWD}/tests:/tests:ro" --entrypoint python3 time-server:test
           -m unittest discover -v -s /tests -p 'test_*.py'
+      - name: AppArmor profile
+        # The runner's kernel enforces AppArmor like Home Assistant OS: the
+        # app starts through its own init under its profile, natively on each
+        # architecture; set_system_clock is off, so the runner's clock stays
+        # untouched
+        run: |
+          sudo apparmor_parser -r -W time_server/apparmor.txt
+          tests/apparmor.sh time-server:test || { sudo dmesg | grep -i apparmor | tail -n 20; exit 1; }
 
   broker:
     name: Against a real MQTT broker
