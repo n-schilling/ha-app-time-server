@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs locally what the CI workflow runs, so a push only confirms what already
-# passed here: the changelog check, shellcheck, ruff, the coverage of the Python
+# passed here: the changelog check, shellcheck, ruff, mypy, the coverage of the Python
 # code, the image build, the tests of the configuration and the publisher, the
 # tests of the web page, the Page check (the page in a headless browser, as Home
 # Assistant's ingress shows it) and the tests against a real Mosquitto broker.
@@ -111,6 +111,8 @@ run "Changelog has the version $version" bash -c \
 run "Links of the README and the documents" python3 .github/scripts/check-links.py
 run "Shell scripts" shellcheck_run
 run "Python" ruff_run
+# mypy in the version of requirements_test.txt, over the app's own code (mypy.ini)
+run "Strict typing" uv run -q --no-project -p 3.14 --with-requirements requirements_test.txt mypy
 run "Coverage" coverage_run
 run "Build" docker build -q --build-arg "BUILD_VERSION=$version" -t "$IMAGE" time_server
 if [[ " ${failed[*]-} " == *" Build "* ]]; then

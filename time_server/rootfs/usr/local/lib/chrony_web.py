@@ -36,6 +36,7 @@ the refresh button is pressed.
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
 import contextlib
 import functools
 import hashlib
@@ -55,6 +56,7 @@ import sys
 import tempfile
 import threading
 import time
+from typing import Literal, NotRequired, Required, TypedDict
 import unicodedata
 from urllib.parse import parse_qs
 
@@ -72,7 +74,13 @@ BLOCKED = Path("/run/chrony-web/blocked.json")
 ALLOWED = Path("/run/time-http/allowed")  # the networks chrony serves, written by init-chrony
 BLOCK_MAX = 256  # addresses blocked at most
 PIDFILE = Path("/run/chrony/chronyd.pid")
-COUNTERS = ("requests", "dropped")
+type Counter = Literal["requests", "dropped"]
+COUNTERS: tuple[Counter, ...] = ("requests", "dropped")
+# Where an entry keeps what a counter had reached before it started again
+BASE: dict[Counter, Literal["base_requests", "base_dropped"]] = {
+    "requests": "base_requests",
+    "dropped": "base_dropped",
+}
 POLL = 15  # seconds between two reads of chronyc
 REFRESH = 30  # seconds between two page updates in the browser
 MEASURE_EVERY = 60  # seconds between two measurements of the browser's clock
@@ -111,6 +119,135 @@ SHARED_SCRIPT_FILE = STYLESHEET.with_name("ha-lang.js")
 # Home Assistant's frame (narrow, the phone's insets, its own bar off on a
 # phone, the menu button), shared the same way; it runs right after ha-lang.js
 FRAME_SCRIPT_FILE = STYLESHEET.with_name("ha-frame.js")
+
+type Network = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+
+# --- What chronyc and the HTTP time service tell -----------------------------------
+class Counters(TypedDict):
+    """Requests and drops as chrony, or the HTTP time service, counts them."""
+
+    requests: int
+    dropped: int
+
+
+class Tracking(TypedDict):
+    """chronyc tracking; None where chronyc gives no number."""
+
+    refid: str
+    refname: str
+    stratum: int
+    reftime: float | None
+    offset: float | None
+    rms: float | None
+    frequency: float | None
+    skew: float | None
+    root_delay: float | None
+    root_dispersion: float | None
+    update_interval: float | None
+    leap: str
+    host: NotRequired[str]  # reverse DNS, added by State
+
+
+class Source(TypedDict):
+    """One line of chronyc sources."""
+
+    mode: str
+    state: str
+    name: str
+    stratum: int
+    poll: int
+    reach: int
+    last_rx: int | None
+    offset: float | None
+    error: float | None
+    host: NotRequired[str]  # reverse DNS, added by State
+
+
+class NtpClient(Counters):
+    """One line of chronyc clients; last: seconds since its last NTP request."""
+
+    ip: str
+    interval: int | None
+    last: int | None
+
+
+class Chrony(Counters):
+    """One read of chrony, with the server's own counters."""
+
+    tracking: Tracking
+    sources: list[Source]
+    clients: list[NtpClient]
+    run: str | None
+
+
+class HttpClient(Counters):
+    """One client of the HTTP time service; last: when it asked, as epoch."""
+
+    last: float
+    interval: int | None
+
+
+class HttpLog(Counters):
+    """The HTTP time service's client log, with its own counters."""
+
+    run: str | None
+    clients: dict[str, HttpClient]
+
+
+# --- What the store keeps -------------------------------------------------------------
+class Counted(TypedDict, total=False):
+    """Counters kept across restarts: the running ones and what came before."""
+
+    requests: int
+    dropped: int
+    base_requests: int
+    base_dropped: int
+
+
+class Part(Counted, total=False):
+    """A client's counters over one protocol, with its interval there."""
+
+    interval: int
+
+
+class Entry(Part, total=False):
+    """A client: its counters over NTP, those over HTTP in a part of their own."""
+
+    first_seen: Required[int]
+    last_seen: Required[int]
+    name: Required[str]
+    alias: str
+    note: str
+    blocked: bool
+    http: Part
+
+
+class HttpTotals(Counted, total=False):
+    """The request totals of the HTTP time service."""
+
+    since: int
+    run: str
+
+
+class Totals(HttpTotals, total=False):
+    """chrony's request totals, those over HTTP in a part of their own."""
+
+    http: HttpTotals
+
+
+# --- What the page and the key figure publisher get -------------------------------------
+class Now(TypedDict):
+    """chrony's time; None while it hands out none."""
+
+    time: float | None
+    stratum: NotRequired[int]
+
+
+class Status(TypedDict):
+    at: int
+    requests_missing: bool
+
 
 TEXT = {
     "en": {
@@ -180,14 +317,6 @@ TEXT = {
         "hours": "h",
         "minutes": "min",
         "seconds": "s",
-        "states": {
-            "*": "selected",
-            "+": "combined",
-            "-": "not combined",
-            "?": "unreachable",
-            "x": "falseticker",
-            "~": "too variable",
-        },
         "overview": "Overview",
         "upstream": "Upstream",
         "clients_summary": "{} active, {} inactive",
@@ -275,14 +404,6 @@ TEXT = {
         "hours": "h",
         "minutes": "min",
         "seconds": "s",
-        "states": {
-            "*": "ausgewählt",
-            "+": "kombiniert",
-            "-": "nicht kombiniert",
-            "?": "nicht erreichbar",
-            "x": "falsche Zeit",
-            "~": "zu schwankend",
-        },
         "overview": "Übersicht",
         "upstream": "Upstream",
         "clients_summary": "{} aktiv, {} inaktiv",
@@ -302,6 +423,26 @@ TEXT = {
         "blocked": "Blockiert",
         "block_confirm": "Diesen Client blockieren? Er bekommt keine Zeit mehr, weder per NTP noch per HTTP, bis du ihn freigibst.",
         "blocked_note": "Blockiert: bekommt keine Zeit",
+    },
+}
+
+# The states of an upstream source, by the character chronyc gives them
+STATES = {
+    "en": {
+        "*": "selected",
+        "+": "combined",
+        "-": "not combined",
+        "?": "unreachable",
+        "x": "falseticker",
+        "~": "too variable",
+    },
+    "de": {
+        "*": "ausgewählt",
+        "+": "kombiniert",
+        "-": "nicht kombiniert",
+        "?": "nicht erreichbar",
+        "x": "falsche Zeit",
+        "~": "zu schwankend",
     },
 }
 
@@ -680,10 +821,10 @@ def chrony_run() -> str | None:
     return f"{boot}:{pid}:{start}"
 
 
-def read_chrony() -> dict:
+def read_chrony() -> Chrony:
     """chrony's tracking, sources, server statistics and clients as plain values."""
     t = chronyc("tracking")[0]
-    tracking = {
+    tracking: Tracking = {
         "refid": t[0],
         "refname": t[1],
         "stratum": int(t[2]),
@@ -697,7 +838,7 @@ def read_chrony() -> dict:
         "update_interval": number(t[12]),
         "leap": t[13],
     }
-    sources = [
+    sources: list[Source] = [
         {
             "mode": s[0],
             "state": s[1],
@@ -712,7 +853,7 @@ def read_chrony() -> dict:
         for s in chronyc("sources")
     ]
     stats = chronyc("serverstats")[0]
-    clients = []
+    clients: list[NtpClient] = []
     for c in chronyc("clients"):
         if c[0] in LOCALHOST:
             continue
@@ -735,7 +876,7 @@ def read_chrony() -> dict:
     }
 
 
-def sync_problem(tracking: dict) -> bool:
+def sync_problem(tracking: Tracking) -> bool:
     """The same rule as the Sync problem sensor."""
     return (
         tracking["stratum"] >= 16
@@ -749,7 +890,7 @@ def expected(interval: int | None) -> float:
     return 3 * 2.0 ** (DEFAULT_INTERVAL if interval is None else interval) + GRACE
 
 
-def interval_of(entry: dict) -> int | None:
+def interval_of(entry: Entry) -> int | None:
     """A client's interval as a power of two: chrony's for NTP, else the one
     the HTTP time service saw."""
     if entry.get("interval") is not None:
@@ -767,25 +908,25 @@ def control(*args: str) -> None:
     subprocess.run(["chronyc", "-n", *args], capture_output=True, text=True, timeout=10, check=True)
 
 
-def read_allowed(path: Path) -> list:
+def read_allowed(path: Path) -> list[Network]:
     try:
         lines = path.read_text().split()
     except OSError:
         return []
-    networks = []
+    networks: list[Network] = []
     for line in lines:
         with contextlib.suppress(ValueError):
             networks.append(ipaddress.ip_network(line, strict=False))
     return networks
 
 
-def read_http(path: Path) -> dict | None:
+def read_http(path: Path) -> HttpLog | None:
     """The HTTP time service's client log; None before it wrote one."""
     try:
         log = json.loads(path.read_text())
     except FileNotFoundError:
         return None
-    clients = {}
+    clients: dict[str, HttpClient] = {}
     for ip, c in log["clients"].items():
         if ip in LOCALHOST:
             continue
@@ -803,7 +944,7 @@ def read_http(path: Path) -> dict | None:
     }
 
 
-def clean(value, limit: int) -> str:
+def clean(value: object, limit: int) -> str:
     """A name or note as one line of plain text with single spaces."""
     if not isinstance(value, str):
         raise ValueError("text expected")
@@ -828,7 +969,7 @@ class Names:
     a later read. A resolver given for the tests answers at once instead.
     """
 
-    def __init__(self, resolve=None) -> None:
+    def __init__(self, resolve: Callable[[str], str] | None = None) -> None:
         self._background = resolve is None
         self._resolve = resolve or self._lookup
         self._known: dict[str, tuple[float, str]] = {}
@@ -885,17 +1026,20 @@ class Clients:
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self.data: dict[str, dict] = {}
-        self.totals: dict = {}
+        self.data: dict[str, Entry] = {}
+        self.totals: Totals = {}
         # Forgotten clients chrony, or the HTTP time service, still knows, with their counters then
-        self.forgotten: dict[str, dict] = {}
-        self.forgotten_http: dict[str, dict] = {}
+        self.forgotten: dict[str, Counters] = {}
+        self.forgotten_http: dict[str, Counters] = {}
         self._saved = 0.0
         self._warned = 0.0
         try:
+            # The page's own file: the entries are taken as save() wrote them
             stored = json.loads(path.read_text())
             self.data = dict(stored["clients"])
-            self.totals = dict(stored.get("totals") or {})
+            totals: Totals | None = stored.get("totals")
+            if totals:
+                self.totals.update(totals)
             self.forgotten = dict(stored.get("forgotten") or {})
             self.forgotten_http = dict(stored.get("forgotten_http") or {})
         except FileNotFoundError:
@@ -916,22 +1060,22 @@ class Clients:
                 LOGGER.warning("Cannot keep %s aside: %s", path, move)
 
     @staticmethod
-    def add(entry: dict, values: dict, restarted: bool) -> None:
+    def add(entry: Counted, values: Counters, restarted: bool) -> None:
         """Takes chrony's counters into an entry. They only grow while one
         chronyd runs; after a new chronyd, or when a counter got smaller
         (chrony dropped the client from its log), what was counted before
         goes into the base. A counter seen for the first time is taken as is."""
         first = any(key not in entry for key in COUNTERS)
         for key in COUNTERS:
-            entry.setdefault("base_" + key, 0)
+            entry.setdefault(BASE[key], 0)
         if not first and (restarted or any(values[key] < entry[key] for key in COUNTERS)):
             for key in COUNTERS:
-                entry["base_" + key] += entry[key]
+                entry[BASE[key]] += entry[key]
         for key in COUNTERS:
             entry[key] = values[key]
 
     @staticmethod
-    def active(entry: dict, now: float) -> bool:
+    def active(entry: Entry, now: float) -> bool:
         return now - entry["last_seen"] < expected(interval_of(entry))
 
     def requests_missing(self, now: float) -> bool:
@@ -945,6 +1089,7 @@ class Clients:
         entry = self.data.get(ip)
         if entry is None:
             return False
+        key: Literal["alias", "note"]
         for key, value in (("alias", alias), ("note", note)):
             if value:
                 entry[key] = value
@@ -953,7 +1098,9 @@ class Clients:
         self.save(now)
         return True
 
-    def forget(self, ip: str, live: dict | None, now: float, live_http: dict | None = None) -> bool:
+    def forget(
+        self, ip: str, live: Counters | None, now: float, live_http: Counters | None = None
+    ) -> bool:
         """Drops a client. While chrony or the HTTP time service still knows
         it, it comes back only with a new request, counted from then on."""
         if ip not in self.data or self.data[ip].get("blocked"):
@@ -961,13 +1108,16 @@ class Clients:
         del self.data[ip]
         for counters, forgotten in ((live, self.forgotten), (live_http, self.forgotten_http)):
             if counters is not None:
-                forgotten[ip] = {key: counters[key] for key in COUNTERS}
+                forgotten[ip] = {
+                    "requests": counters["requests"],
+                    "dropped": counters["dropped"],
+                }
         self.save(now)
         return True
 
     def _take(
-        self, ip: str, values: dict, seen: int, forgotten: dict, http: bool
-    ) -> tuple[dict, dict] | None:
+        self, ip: str, values: Counters, seen: int, forgotten: dict[str, Counters], http: bool
+    ) -> tuple[Entry, Part] | None:
         """A client's entry and the part that holds the counters of one
         protocol: the entry itself for NTP, its "http" for HTTP. None while
         the client is forgotten and has not asked again over this protocol."""
@@ -987,15 +1137,15 @@ class Clients:
         ):
             # Only what came after it was forgotten counts
             for key in COUNTERS:
-                target["base_" + key] = -gone[key]
+                target[BASE[key]] = -gone[key]
         return entry, target
 
     @staticmethod
-    def sum(entry: dict, key: str) -> int:
-        return entry["base_" + key] + entry[key]
+    def sum(entry: Counted, key: Counter) -> int:
+        return entry[BASE[key]] + entry[key]
 
     @classmethod
-    def requests(cls, entry: dict) -> int | None:
+    def requests(cls, entry: Entry) -> int | None:
         """A client's requests over NTP and HTTP, None before any was counted."""
         parts = [
             cls.sum(part, "requests")
@@ -1005,7 +1155,7 @@ class Clients:
         return sum(parts) if parts else None
 
     @classmethod
-    def dropped(cls, entry: dict) -> int | None:
+    def dropped(cls, entry: Entry) -> int | None:
         parts = [
             cls.sum(part, "dropped")
             for part in (entry, entry.get("http") or {})
@@ -1014,7 +1164,7 @@ class Clients:
         return sum(parts) if parts else None
 
     @staticmethod
-    def protocols(entry: dict) -> list[str]:
+    def protocols(entry: Entry) -> list[str]:
         """The protocols a client asked over."""
         return [
             name
@@ -1022,10 +1172,10 @@ class Clients:
             if "requests" in part
         ]
 
-    def total(self, key: str) -> int:
+    def total(self, key: Counter) -> int:
         return self.sum(self.totals, key)
 
-    def count(self, chrony: dict, now: float) -> bool:
+    def count(self, chrony: Chrony, now: float) -> bool:
         """Takes the server's counters into the totals; True after a new chronyd."""
         t = self.totals
         t.setdefault("since", round(now))
@@ -1038,19 +1188,21 @@ class Clients:
         return restarted
 
     def update(
-        self, clients: list[dict], names: dict[str, str], now: float, restarted: bool = False
+        self, clients: list[NtpClient], names: dict[str, str], now: float, restarted: bool = False
     ) -> None:
         live = {c["ip"] for c in clients}
         if restarted:
             # The new chronyd starts every client at zero, also those it has not heard from yet
             for ip, entry in self.data.items():
                 if ip not in live and "requests" in entry:
-                    self.add(entry, {key: 0 for key in COUNTERS}, True)
+                    self.add(entry, {"requests": 0, "dropped": 0}, True)
         # A forgotten client chrony no longer knows is new with its next request
         for ip in [ip for ip in self.forgotten if restarted or ip not in live]:
             del self.forgotten[ip]
         # A client without an NTP request only used chronyc
-        for c in (c for c in clients if c["last"] is not None):
+        for c in clients:
+            if c["last"] is None:
+                continue
             seen = round(now - c["last"])
             taken = self._take(c["ip"], c, seen, self.forgotten, http=False)
             if taken is None:
@@ -1064,7 +1216,7 @@ class Clients:
                 entry["interval"] = c["interval"]
         self.tidy(now)
 
-    def update_http(self, http: dict, names: dict[str, str], now: float) -> None:
+    def update_http(self, http: HttpLog, names: dict[str, str], now: float) -> None:
         """Takes in the HTTP time service's client log, like chrony's."""
         t = self.totals.setdefault("http", {})
         t.setdefault("since", round(now))
@@ -1078,7 +1230,7 @@ class Clients:
             for ip, entry in self.data.items():
                 part = entry.get("http")
                 if ip not in live and part and "requests" in part:
-                    self.add(part, {key: 0 for key in COUNTERS}, True)
+                    self.add(part, {"requests": 0, "dropped": 0}, True)
         for ip in [ip for ip in self.forgotten_http if restarted or ip not in live]:
             del self.forgotten_http[ip]
         for ip, c in live.items():
@@ -1108,7 +1260,7 @@ class Clients:
             self.save(now)
 
     @staticmethod
-    def kept(entry: dict) -> bool:
+    def kept(entry: Entry) -> bool:
         """A client with a name or note given on the page stays until it is
         forgotten there, a blocked one until it is unblocked."""
         return bool(entry.get("alias") or entry.get("note") or entry.get("blocked"))
@@ -1175,13 +1327,13 @@ class State:
         self,
         clients: Clients,
         names: Names | None = None,
-        read=read_chrony,
-        clock=time.time,
+        read: Callable[[], Chrony] = read_chrony,
+        clock: Callable[[], float] = time.time,
         status: Path | None = None,
         http_log: Path | None = None,
         blocked: Path | None = None,
         allowed: Path | None = None,
-        command=control,
+        command: Callable[[str, str], None] = control,
     ) -> None:
         self.clients = clients
         self._blocked = blocked
@@ -1195,11 +1347,11 @@ class State:
         self.names = names or Names()
         self._read = read
         self._http_log = http_log
-        self.http: dict | None = None
+        self.http: HttpLog | None = None
         self._clock = clock
         self._status = status
         self.lock = threading.Lock()
-        self.chrony: dict | None = None
+        self.chrony: Chrony | None = None
         self.at = 0.0
         # One read of chronyc at a time: the background loop or a refresh button
         self._reading = threading.Lock()
@@ -1223,10 +1375,11 @@ class State:
         # Names known so far; new ones are looked up in the background
         names = {
             c["ip"]: self.names.get(c["ip"], now)
-            for c in (chrony or {}).get("clients", [])
+            for c in (chrony["clients"] if chrony is not None else [])
             if c["last"] is not None
         }
-        names.update({ip: self.names.get(ip, now) for ip in (http or {}).get("clients", {})})
+        if http is not None:
+            names.update({ip: self.names.get(ip, now) for ip in http["clients"]})
         if chrony is not None:
             # chronyc's CSV output has addresses only, also for the upstream servers
             for source in chrony["sources"]:
@@ -1320,7 +1473,7 @@ class State:
         LOGGER.info("%s %s", "Blocked" if on else "Unblocked", ip)
         return 204
 
-    def _read_http(self) -> dict | None:
+    def _read_http(self) -> HttpLog | None:
         if self._http_log is None:
             return None
         try:
@@ -1331,12 +1484,12 @@ class State:
         self._recovered("http", "%s readable again", self._http_log)
         return http
 
-    def now(self) -> dict:
+    def now(self) -> Now:
         """chrony's time for the page's clock: the host clock plus chrony's
         correction of its latest read."""
         with self.lock:
             chrony = self.chrony
-        tracking = (chrony or {}).get("tracking")
+        tracking = chrony["tracking"] if chrony is not None else None
         if (
             tracking is None
             or tracking["offset"] is None
@@ -1345,7 +1498,7 @@ class State:
             return {"time": None}
         return {"time": self._clock() + tracking["offset"], "stratum": tracking["stratum"]}
 
-    def _write_status(self, status: dict) -> None:
+    def _write_status(self, status: Status) -> None:
         if self._status is None:
             return
         tmp = self._status.with_suffix(".tmp")
@@ -1358,17 +1511,17 @@ class State:
         else:
             self._recovered("status", "%s written again", self._status)
 
-    def _failed(self, what: str, message: str, *args) -> None:
+    def _failed(self, what: str, message: str, *args: object) -> None:
         if what not in self._failing:
             self._failing.add(what)
             LOGGER.warning(message, *args)
 
-    def _recovered(self, what: str, message: str, *args) -> None:
+    def _recovered(self, what: str, message: str, *args: object) -> None:
         if what in self._failing:
             self._failing.discard(what)
             LOGGER.info(message, *args)
 
-    def change(self, body: dict) -> int:
+    def change(self, body: dict[str, object]) -> int:
         """A change sent by the page; the HTTP status of the answer."""
         ip, action = body.get("ip"), body.get("action")
         if not isinstance(ip, str):
@@ -1385,12 +1538,13 @@ class State:
                     now,
                 )
             elif action == "forget":
-                if (self.clients.data.get(ip) or {}).get("blocked"):
+                entry = self.clients.data.get(ip)
+                if entry is not None and entry.get("blocked"):
                     return 409
-                live = next(
-                    (c for c in (self.chrony or {}).get("clients", []) if c["ip"] == ip), None
-                )
-                live_http = (self.http or {}).get("clients", {}).get(ip)
+                chrony, http = self.chrony, self.http
+                known = chrony["clients"] if chrony is not None else []
+                live = next((c for c in known if c["ip"] == ip), None)
+                live_http = http["clients"].get(ip) if http is not None else None
                 done = self.clients.forget(ip, live, now, live_http)
             else:
                 raise ValueError("unknown action")
@@ -1432,7 +1586,7 @@ class Format:
         text = f"{value:.{digits}f}".replace("-", "−")
         return text.replace(".", ",") if self.lang == "de" else text
 
-    def int(self, value: int) -> str:
+    def whole(self, value: int) -> str:
         text = f"{value:,}"
         return text.replace(",", ".") if self.lang == "de" else text
 
@@ -1474,7 +1628,7 @@ class Format:
 
 
 # --- The page ------------------------------------------------------------------------------
-def esc(value) -> str:
+def esc(value: object) -> str:
     return html.escape(str(value), quote=True)
 
 
@@ -1493,7 +1647,7 @@ def card(title: str | None, content: str, padded: bool = True, attrs: str = "") 
 
 
 def status_card(
-    f: Format, chrony: dict, clients: Clients, now: float, http: dict | None = None
+    f: Format, chrony: Chrony, clients: Clients, now: float, http: HttpLog | None = None
 ) -> str:
     t, tr = f.t, chrony["tracking"]
     reference = tr.get("host") or tr["refname"] or tr["refid"]
@@ -1540,13 +1694,13 @@ def status_card(
                 (t["offset"], esc(f.ms(tr["offset"]))),
                 (
                     t["requests"],
-                    f'{esc(f.int(clients.total("requests")))}<span class="sub">{esc(since)} · '
-                    f"{esc(t['since_start'].format(f.int(chrony['requests'])))}</span>",
+                    f'{esc(f.whole(clients.total("requests")))}<span class="sub">{esc(since)} · '
+                    f"{esc(t['since_start'].format(f.whole(chrony['requests'])))}</span>",
                 ),
                 (
                     t["dropped"],
-                    f'{esc(f.int(clients.total("dropped")))}<span class="sub">{esc(since)} · '
-                    f"{esc(t['since_start'].format(f.int(chrony['dropped'])))}</span>",
+                    f'{esc(f.whole(clients.total("dropped")))}<span class="sub">{esc(since)} · '
+                    f"{esc(t['since_start'].format(f.whole(chrony['dropped'])))}</span>",
                 ),
                 *http_rows(f, clients, http),
             ]
@@ -1554,19 +1708,19 @@ def status_card(
     )
 
 
-def http_rows(f: Format, clients: Clients, http: dict | None) -> list[tuple[str, str]]:
+def http_rows(f: Format, clients: Clients, http: HttpLog | None) -> list[tuple[str, str]]:
     """Requests over HTTP, once the HTTP time service has written its log."""
     t, totals = f.t, clients.totals.get("http")
     if not totals or "requests" not in totals:
         return []
     since = t["since"].format(f.day(totals["since"]))
-    started = f" · {esc(t['since_start'].format(f.int(http['requests'])))}" if http else ""
+    started = f" · {esc(t['since_start'].format(f.whole(http['requests'])))}" if http else ""
     dropped = Clients.sum(totals, "dropped")
     return [
         (
             t["http_requests"],
-            f'{esc(f.int(Clients.sum(totals, "requests")))}<span class="sub">{esc(since)}{started}'
-            + (f" · {esc(t['dropped'])} {esc(f.int(dropped))}" if dropped else "")
+            f'{esc(f.whole(Clients.sum(totals, "requests")))}<span class="sub">{esc(since)}{started}'
+            + (f" · {esc(t['dropped'])} {esc(f.whole(dropped))}" if dropped else "")
             + "</span>",
         )
     ]
@@ -1598,7 +1752,7 @@ def clock_card(f: Format) -> str:
     )
 
 
-def accuracy_card(f: Format, chrony: dict) -> str:
+def accuracy_card(f: Format, chrony: Chrony) -> str:
     t, tr = f.t, chrony["tracking"]
     return card(
         t["accuracy"],
@@ -1615,11 +1769,11 @@ def accuracy_card(f: Format, chrony: dict) -> str:
     )
 
 
-def sources_card(f: Format, chrony: dict) -> str:
+def sources_card(f: Format, chrony: Chrony) -> str:
     t = f.t
     rows = []
     for s in chrony["sources"]:
-        state = t["states"].get(s["state"], s["state"])
+        state = STATES[f.lang].get(s["state"], s["state"])
         cls = "ok" if s["state"] == "*" else "bad" if s["state"] in "?x~" else ""
         reach = bin(s["reach"]).count("1")
         host = s.get("host") or s["name"]
@@ -1651,7 +1805,7 @@ def short_name(name: str) -> str:
 
 def clients_card(f: Format, state: State, now: float) -> str:
     t = f.t
-    live = {c["ip"]: c for c in (state.chrony or {}).get("clients", [])}
+    live = {c["ip"]: c for c in (state.chrony["clients"] if state.chrony is not None else [])}
     rows = []
     active = blocked = 0
     for ip, entry in state.clients.data.items():
@@ -1667,8 +1821,8 @@ def clients_card(f: Format, state: State, now: float) -> str:
         text = " ".join((alias, name, ip, note)).lower()
         last = f'{esc(f.ago(ago))}<span class="sub">{esc(f.when(last_seen))}</span>'
         all_requests, all_dropped = Clients.requests(entry), Clients.dropped(entry)
-        requests = t["unknown"] if all_requests is None else esc(f.int(all_requests))
-        dropped = t["unknown"] if all_dropped is None else esc(f.int(all_dropped))
+        requests = t["unknown"] if all_requests is None else esc(f.whole(all_requests))
+        dropped = t["unknown"] if all_dropped is None else esc(f.whole(all_dropped))
         protocols = Clients.protocols(entry)
         text += " " + " ".join(protocols).lower()
         # chrony's interval while it knows the client, else the last one known
@@ -1738,7 +1892,7 @@ def clients_card(f: Format, state: State, now: float) -> str:
     )
 
 
-def edit_dialog(t: dict) -> str:
+def edit_dialog(t: dict[str, str]) -> str:
     """One dialog for every client; the script fills it from the row."""
     return (
         f'<dialog id="edit" data-failed="{esc(t["save_failed"])}"><form>'
@@ -1767,7 +1921,7 @@ def tab_of(query: dict[str, list[str]]) -> str:
     return tab if tab in dict(TABS) else "overview"
 
 
-def tabs(t: dict, active: str) -> str:
+def tabs(t: dict[str, str], active: str) -> str:
     links = "".join(
         f'<a class="{"tab active" if tab == active else "tab"}" href="?tab={tab}"'
         f"{' aria-current="page"' if tab == active else ''}>{icon(tab)}<span>{esc(t[label])}</span></a>"
@@ -1843,7 +1997,11 @@ class Server(ThreadingHTTPServer):
     # starts for it. Empty lets everybody in (the tests).
     allowed: frozenset[str] = frozenset()
 
-    def verify_request(self, request, client_address) -> bool:
+    def verify_request(
+        self,
+        request: socket.socket | tuple[bytes, socket.socket],
+        client_address: tuple[str, int],
+    ) -> bool:
         return not self.allowed or client_address[0] in self.allowed
 
     def server_bind(self) -> None:
@@ -1852,7 +2010,9 @@ class Server(ThreadingHTTPServer):
         self.server_name, self.server_port = "chrony-web", self.server_address[1]
 
 
-def handler(state: State, slug: str | None, allowed: set[str], version: str | None = None):
+def handler(
+    state: State, slug: str | None, allowed: set[str], version: str | None = None
+) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         server_version = "chrony-web"
         # A connection that sends nothing frees its thread after this many seconds
@@ -1921,7 +2081,7 @@ def handler(state: State, slug: str | None, allowed: set[str], version: str | No
             self.end_headers()
             self.wfile.write(body)
 
-        def log_message(self, *args) -> None:  # no access log
+        def log_message(self, format: str, *args: object) -> None:  # no access log
             pass
 
     return Handler

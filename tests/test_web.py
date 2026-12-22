@@ -956,8 +956,8 @@ class Formatting(unittest.TestCase):
 
     def test_numbers(self) -> None:
         self.assertEqual(w.Format("de").ms(-0.0039257), "−3,926 ms")
-        self.assertEqual(w.Format("de").int(12345), "12.345")
-        self.assertEqual(w.Format("en").int(12345), "12,345")
+        self.assertEqual(w.Format("de").whole(12345), "12.345")
+        self.assertEqual(w.Format("en").whole(12345), "12,345")
         self.assertEqual(w.Format("en").log2(10), "17 min")
         self.assertEqual(w.Format("en").log2(None), "–")
 

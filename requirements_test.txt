@@ -1,3 +1,4 @@
 # The test tools of CI and scripts/check.sh; Dependabot keeps them current
 coverage==7.18.0
+mypy==2.5.0
 ruff==0.17.8

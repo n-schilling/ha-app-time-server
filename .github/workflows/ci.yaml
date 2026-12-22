@@ -50,6 +50,8 @@ jobs:
         run: |
           ruff check .
           ruff format --check .
+      - name: Strict typing
+        run: mypy
       - name: Coverage
         # The tests of the page and the HTTP time service outside the image,
         # against the stubs in tests/stubs; only the app's Python code counts
