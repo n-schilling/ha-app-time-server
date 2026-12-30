@@ -7,6 +7,7 @@ All notable changes to this app are documented here. The format follows [Keep a 
 ### Changed
 
 - The example automations in the documentation clear their notifications once its reason is over, stay while the entity is unavailable, and are made up for at the start of Home Assistant
+- Base image `hassio-addons/base` 22.0.1 (was 22.0.0)
 
 ## [3.3.3] - 2026-12-22
 
