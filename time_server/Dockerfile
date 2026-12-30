@@ -1,7 +1,7 @@
 # Multi-arch image, pinned by version and digest, so a moved tag cannot change
 # it unnoticed; Dependabot proposes updates of both.
 
-FROM ghcr.io/hassio-addons/base:22.0.0@sha256:126144576d12ebb4482d79095dd04065d506a51e35059237d01d6ce76991575b
+FROM ghcr.io/hassio-addons/base:22.0.1@sha256:77bd98ec1300ff6f23ddd35856b57bcc99d692c66a9200456cc5dbf3c46ce944
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
