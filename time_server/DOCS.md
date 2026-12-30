@@ -136,31 +136,81 @@ Both turn unavailable when the app stops or its connection to the broker breaks;
 
 ## Example automations
 
-Notify when the server loses its upstream time source for 15 minutes:
+Notify when the server loses its upstream time source for 15 minutes, and clear the message once it is back:
 
 ```yaml
+alias: Time Server without a time source
+mode: restart
 triggers:
   - trigger: state
     entity_id: binary_sensor.time_server_sync_problem
     to: "on"
     for: "00:15:00"
+  - trigger: state
+    entity_id: binary_sensor.time_server_sync_problem
+    to: "off"
+  - trigger: homeassistant
+    event: start
+    id: start
 actions:
-  - action: notify.notify
-    data:
-      message: "The time server has no upstream time source."
+  - if:
+      - condition: trigger
+        id: start
+    then:
+      - delay: "00:15:00"
+  - choose:
+      - conditions:
+          - condition: state
+            entity_id: binary_sensor.time_server_sync_problem
+            state: "on"
+        sequence:
+          - action: persistent_notification.create
+            data:
+              notification_id: time_server_sync_problem
+              title: Time Server
+              message: The time server has no upstream time source.
+      - conditions:
+          - condition: state
+            entity_id: binary_sensor.time_server_sync_problem
+            state: "off"
+        sequence:
+          - action: persistent_notification.dismiss
+            data:
+              notification_id: time_server_sync_problem
 ```
 
 Notify when no device takes its time from the server any more, e.g. after a router change broke the NTP redirect:
 
 ```yaml
+alias: Time Server without requests
 triggers:
   - trigger: state
     entity_id: binary_sensor.time_server_requests_missing
-    to: "on"
+    to:
+      - "on"
+      - "off"
+  - trigger: homeassistant
+    event: start
 actions:
-  - action: notify.notify
-    data:
-      message: "No device takes its time from the time server any more."
+  - choose:
+      - conditions:
+          - condition: state
+            entity_id: binary_sensor.time_server_requests_missing
+            state: "on"
+        sequence:
+          - action: persistent_notification.create
+            data:
+              notification_id: time_server_requests_missing
+              title: Time Server
+              message: No device takes its time from the time server any more.
+      - conditions:
+          - condition: state
+            entity_id: binary_sensor.time_server_requests_missing
+            state: "off"
+        sequence:
+          - action: persistent_notification.dismiss
+            data:
+              notification_id: time_server_requests_missing
 ```
 
 The entity IDs follow the device name; adjust them if you renamed the device.
